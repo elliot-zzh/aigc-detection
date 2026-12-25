@@ -1,0 +1,1177 @@
+"""Sentence-level segmentation, kernel smoothing, and FPR-anchored empirical AIGC analysis.
+
+Supports per-domain calibration profiles (`general`, `paper`) and
+metric switching (`auto`, `lrr`, `log_rank`, `lastde`, `neg_fdg_norm`,
+`delta_lrr`, `delta_log_rank`, `delta_ll`, `delta_neg_fdg_norm`) across single-model detectors
+(`muse-glimmer`, `qwen3.5-4b`) and the prompted contrast detector
+(`qwen3.5-4b-contrast`).
+
+Calibration profiles are fitted offline via `scripts/fit_calibration.py` using
+empirical human quantiles (`human_knots`) on untouched benchmark JSONs:
+  - muse-glimmer (6 profiles: 2 baselines × 3 metrics, frozen):
+      general (n=304: 106 human, 198 AI; span_knots from 4,325 CNKI spans)
+      paper   (n=118: 16 CNKI full human, 12 Helium full + 90 v2 AI; span_knots from 4,325 CNKI spans)
+  - qwen3.5-4b (8 profiles: 2 baselines × 4 metrics incl. neg_fdg_norm):
+      general (n=422: 146 human, 276 AI; span_knots from 12,086 CNKI spans)
+      paper   (n=224: 56 CNKI full human, 78 full AI + 90 v2 AI; span_knots from 12,086 CNKI spans)
+  - qwen3.5-4b-contrast (16 profiles: 2 baselines × 8 metrics incl. delta_neg_fdg_norm, C2_chat_genre):
+      general (n=272: 96 human, 176 AI; span_knots from 12,086 CNKI spans)
+      paper   (n=174: 56 CNKI full human, 78 full AI + 40 v2 AI; span_knots from 12,086 CNKI spans)
+
+Risk scores are mapped piecewise-linearly from each score's empirical human CDF
+percentile: p50 -> 0.20, p80 (20% FPR) -> 0.40, p95 (5% FPR) -> 0.65,
+p99 (1% FPR) -> 0.85, p100 -> 1.00.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from typing import Any, Optional
+
+import numpy as np
+
+from aigc_detect.metrics import compute_lastde
+
+VALID_BASELINES: tuple[str, ...] = ("general", "paper")
+SINGLE_METRIC_KEYS: tuple[str, ...] = ("lrr", "log_rank", "lastde")
+QWEN_SINGLE_METRIC_KEYS: tuple[str, ...] = ("lrr", "log_rank", "lastde", "neg_fdg_norm")
+CONTRAST_METRIC_KEYS: tuple[str, ...] = (
+    "delta_lrr",
+    "delta_log_rank",
+    "delta_ll",
+    "delta_neg_fdg_norm",
+    "neg_fdg_norm",
+    "lrr",
+    "log_rank",
+    "lastde",
+)
+METRIC_KEYS: tuple[str, ...] = ("lrr", "log_rank", "lastde")
+ALL_METRIC_KEYS: tuple[str, ...] = (
+    "lrr",
+    "log_rank",
+    "lastde",
+    "neg_fdg_norm",
+    "delta_lrr",
+    "delta_log_rank",
+    "delta_ll",
+    "delta_neg_fdg_norm",
+)
+VALID_METRICS: tuple[str, ...] = (
+    "auto",
+    "lrr",
+    "log_rank",
+    "lastde",
+    "neg_fdg_norm",
+    "delta_lrr",
+    "delta_log_rank",
+    "delta_ll",
+    "delta_neg_fdg_norm",
+)
+MODEL_METRIC_KEYS: dict[str, tuple[str, ...]] = {
+    "muse-glimmer": SINGLE_METRIC_KEYS,
+    "qwen3.5-4b": QWEN_SINGLE_METRIC_KEYS,
+    "qwen3.5-4b-contrast": CONTRAST_METRIC_KEYS,
+}
+
+DEFAULT_PRIMARY_METRIC: dict[str, str] = {
+    "muse-glimmer": "lrr",
+    "qwen3.5-4b": "lastde",
+    "qwen3.5-4b-contrast": "delta_neg_fdg_norm",
+}
+
+SMOOTH_BANDWIDTH = 80.0
+LASTDE_WINDOW_TOKENS = 280
+MIN_LASTDE_TOKENS = 8
+
+HUMAN_KNOT_PROBS: tuple[float, ...] = (
+    0.01,
+    0.05,
+    0.10,
+    0.25,
+    0.50,
+    0.65,
+    0.80,
+    0.85,
+    0.90,
+    0.95,
+    0.975,
+    0.99,
+    0.999,
+)
+FPR_SCORE_XP: tuple[float, ...] = (0.0, 0.50, 0.80, 0.95, 0.99, 1.0)
+FPR_SCORE_FP: tuple[float, ...] = (0.0, 0.20, 0.40, 0.65, 0.85, 1.0)
+
+
+@dataclass(frozen=True)
+class MetricCalibration:
+    human_knots: tuple[float, ...]
+    tail_scale: float
+    auroc: float
+    oof_auroc: float
+    weak: bool
+    direction: str
+    human_median: float
+    ai_median: float
+    human_cutoff: float
+    ai_cutoff: float
+    strict_ai_cutoff: float
+    scale_human: float
+    scale_ai: float
+    tpr_at_5pct_fpr: float
+    tpr_at_1pct_fpr: float
+    n_human: int
+    n_ai: int
+    span_knots: Optional[tuple[float, ...]] = None
+    span_tail_scale: Optional[float] = None
+
+    def to_baseline_dict(self) -> dict[str, Any]:
+        return {
+            "direction": self.direction,
+            "human_median": self.human_median,
+            "ai_median": self.ai_median,
+            "human_cutoff": self.human_cutoff,
+            "ai_cutoff": self.ai_cutoff,
+            "strict_ai_cutoff": self.strict_ai_cutoff,
+            "scale_human": self.scale_human,
+            "scale_ai": self.scale_ai,
+            "auroc": self.auroc,
+            "oof_auroc": self.oof_auroc,
+            "tpr_at_5pct_fpr": self.tpr_at_5pct_fpr,
+            "tpr_at_1pct_fpr": self.tpr_at_1pct_fpr,
+            "n_human": self.n_human,
+            "n_ai": self.n_ai,
+            "weak": self.weak,
+        }
+
+    def to_profile_dict(self) -> dict[str, Any]:
+        return {
+            **self.to_baseline_dict(),
+            "human_knots": list(self.human_knots),
+            "tail_scale": self.tail_scale,
+            "span_knots": (
+                list(self.span_knots) if self.span_knots is not None else None
+            ),
+            "span_tail_scale": self.span_tail_scale,
+        }
+
+
+# FPR-anchored empirical human quantile calibration table generated by
+# scripts/fit_calibration.py. Profiles with AUROC < 0.60 or TPR@5%FPR < 0.05
+# are flagged weak=True so UI/CLI suppress misleading calibrated risk scores.
+CALIBRATION_TABLE: dict[str, dict[str, dict[str, MetricCalibration]]] = {
+    "muse-glimmer": {
+        "general": {
+            "lrr": MetricCalibration(
+                human_knots=(1.839055, 1.921185, 1.966204, 2.008941, 2.059146, 2.101899, 2.174352, 2.191501, 2.228336, 2.262397, 2.279454, 2.344019, 2.402792),
+                tail_scale=0.140394,
+                auroc=0.6964, oof_auroc=0.6966, weak=False, direction="higher_is_ai",
+                human_median=2.059146, ai_median=2.156946,
+                human_cutoff=2.174352, ai_cutoff=2.262397, strict_ai_cutoff=2.344019,
+                scale_human=1.921185, scale_ai=2.379117,
+                tpr_at_5pct_fpr=0.1869, tpr_at_1pct_fpr=0.0758, n_human=106, n_ai=198,
+                span_knots=(1.630040, 1.815110, 1.887984, 1.960770, 2.034930, 2.080988, 2.137524, 2.164882, 2.201628, 2.275642, 2.363199, 2.583714, 3.349049),
+                span_tail_scale=1.073407,
+            ),
+            "log_rank": MetricCalibration(
+                human_knots=(-1.868778, -1.606273, -1.471908, -1.356350, -1.151120, -1.070713, -0.983534, -0.913268, -0.874968, -0.803858, -0.692360, -0.589562, -0.585087),
+                tail_scale=0.218771,
+                auroc=0.6837, oof_auroc=0.6826, weak=False, direction="higher_is_ai",
+                human_median=-1.151120, ai_median=-1.018295,
+                human_cutoff=-0.983534, ai_cutoff=-0.803858, strict_ai_cutoff=-0.589562,
+                scale_human=-1.606273, scale_ai=-0.534869,
+                tpr_at_5pct_fpr=0.1263, tpr_at_1pct_fpr=0.0101, n_human=106, n_ai=198,
+                span_knots=(-1.915135, -1.697278, -1.553600, -1.370450, -1.180260, -1.076596, -0.955388, -0.903822, -0.842102, -0.725180, -0.608977, -0.420125, -0.193695),
+                span_tail_scale=0.531485,
+            ),
+            "lastde": MetricCalibration(
+                human_knots=(-4.906088, -4.663998, -4.509300, -4.218812, -3.966462, -3.802374, -3.703328, -3.635550, -3.527938, -3.343102, -3.146711, -2.851292, -2.829322),
+                tail_scale=0.513780,
+                auroc=0.7456, oof_auroc=0.7377, weak=False, direction="higher_is_ai",
+                human_median=-3.966462, ai_median=-3.620019,
+                human_cutoff=-3.703328, ai_cutoff=-3.343102, strict_ai_cutoff=-2.851292,
+                scale_human=-4.663998, scale_ai=-2.722847,
+                tpr_at_5pct_fpr=0.2576, tpr_at_1pct_fpr=0.0354, n_human=106, n_ai=198,
+                span_knots=(-5.411105, -4.718920, -4.469138, -4.119860, -3.826870, -3.684416, -3.516424, -3.445284, -3.350800, -3.223006, -3.115886, -2.856488, -2.108955),
+                span_tail_scale=1.114051,
+            ),
+        },
+        "paper": {
+            "lrr": MetricCalibration(
+                human_knots=(1.906802, 1.950107, 1.980014, 2.002613, 2.033014, 2.045456, 2.087913, 2.090047, 2.107826, 2.128853, 2.148144, 2.172158, 2.229785),
+                tail_scale=0.100932,
+                auroc=0.9948, oof_auroc=1.0000, weak=False, direction="higher_is_ai",
+                human_median=2.033014, ai_median=2.228022,
+                human_cutoff=2.087913, ai_cutoff=2.128853, strict_ai_cutoff=2.172158,
+                scale_human=1.950107, scale_ai=2.364620,
+                tpr_at_5pct_fpr=1.0000, tpr_at_1pct_fpr=0.9167, n_human=16, n_ai=102,
+                span_knots=(1.630040, 1.815110, 1.887984, 1.960770, 2.034930, 2.080988, 2.137524, 2.164882, 2.201628, 2.275642, 2.363199, 2.583714, 3.349049),
+                span_tail_scale=1.073407,
+            ),
+            "log_rank": MetricCalibration(
+                human_knots=(-1.727847, -1.554601, -1.445015, -1.331682, -1.215435, -1.125757, -1.039004, -1.007721, -0.923633, -0.839513, -0.762336, -0.666267, -0.435725),
+                tail_scale=0.403788,
+                auroc=0.9062, oof_auroc=0.8528, weak=False, direction="higher_is_ai",
+                human_median=-1.215435, ai_median=-0.860897,
+                human_cutoff=-1.039004, ai_cutoff=-0.839513, strict_ai_cutoff=-0.666267,
+                scale_human=-1.554601, scale_ai=-0.565320,
+                tpr_at_5pct_fpr=0.5000, tpr_at_1pct_fpr=0.0833, n_human=16, n_ai=102,
+                span_knots=(-1.915135, -1.697278, -1.553600, -1.370450, -1.180260, -1.076596, -0.955388, -0.903822, -0.842102, -0.725180, -0.608977, -0.420125, -0.193695),
+                span_tail_scale=0.531485,
+            ),
+            "lastde": MetricCalibration(
+                human_knots=(-4.570722, -4.319244, -4.078968, -3.895364, -3.816766, -3.793392, -3.778466, -3.707301, -3.403352, -3.281245, -3.123047, -2.946300, -2.695120),
+                tail_scale=0.586125,
+                auroc=0.9375, oof_auroc=0.9083, weak=False, direction="higher_is_ai",
+                human_median=-3.816766, ai_median=-3.342877,
+                human_cutoff=-3.778466, ai_cutoff=-3.281245, strict_ai_cutoff=-2.946300,
+                scale_human=-4.319244, scale_ai=-2.799769,
+                tpr_at_5pct_fpr=0.4167, tpr_at_1pct_fpr=0.0833, n_human=16, n_ai=102,
+                span_knots=(-5.411105, -4.718920, -4.469138, -4.119860, -3.826870, -3.684416, -3.516424, -3.445284, -3.350800, -3.223006, -3.115886, -2.856488, -2.108955),
+                span_tail_scale=1.114051,
+            ),
+        },
+    },
+    "qwen3.5-4b": {
+        "general": {
+            "lrr": MetricCalibration(
+                human_knots=(1.778191, 1.805727, 1.853272, 1.916640, 1.985269, 2.010394, 2.060651, 2.083372, 2.145143, 2.170168, 2.204802, 2.247488, 2.289616),
+                tail_scale=0.119448,
+                auroc=0.5365, oof_auroc=0.5353, weak=True, direction="higher_is_ai",
+                human_median=1.985269, ai_median=1.986585,
+                human_cutoff=2.060651, ai_cutoff=2.170168, strict_ai_cutoff=2.247488,
+                scale_human=1.805727, scale_ai=2.277350,
+                tpr_at_5pct_fpr=0.0761, tpr_at_1pct_fpr=0.0399, n_human=146, n_ai=276,
+                span_knots=(1.764854, 1.814272, 1.845825, 1.904395, 1.982535, 2.034943, 2.111540, 2.150432, 2.202430, 2.307270, 2.416200, 2.583236, 3.248323),
+                span_tail_scale=0.941053,
+            ),
+            "log_rank": MetricCalibration(
+                human_knots=(-2.247209, -1.965191, -1.880313, -1.555173, -1.296518, -1.143726, -1.024218, -0.970581, -0.917157, -0.830274, -0.763522, -0.644393, -0.542113),
+                tail_scale=0.288161,
+                auroc=0.4767, oof_auroc=0.4802, weak=True, direction="higher_is_ai",
+                human_median=-1.296518, ai_median=-1.347257,
+                human_cutoff=-1.024218, ai_cutoff=-0.830274, strict_ai_cutoff=-0.644393,
+                scale_human=-1.965191, scale_ai=-0.572353,
+                tpr_at_5pct_fpr=0.0290, tpr_at_1pct_fpr=0.0072, n_human=146, n_ai=276,
+                span_knots=(-2.233653, -1.977645, -1.836615, -1.608867, -1.336540, -1.163690, -0.943580, -0.839982, -0.730460, -0.575100, -0.454866, -0.324656, -0.073697),
+                span_tail_scale=0.501403,
+            ),
+            "lastde": MetricCalibration(
+                human_knots=(-5.051533, -4.644354, -4.470079, -4.099657, -3.856101, -3.649276, -3.372179, -3.283487, -3.141943, -3.000847, -2.844177, -2.652606, -2.492636),
+                tail_scale=0.508211,
+                auroc=0.5999, oof_auroc=0.5972, weak=True, direction="higher_is_ai",
+                human_median=-3.856101, ai_median=-3.684237,
+                human_cutoff=-3.372179, ai_cutoff=-3.000847, strict_ai_cutoff=-2.652606,
+                scale_human=-4.644354, scale_ai=-2.525553,
+                tpr_at_5pct_fpr=0.0761, tpr_at_1pct_fpr=0.0290, n_human=146, n_ai=276,
+                span_knots=(-4.932936, -4.575413, -4.404095, -4.126330, -3.791235, -3.569370, -3.288360, -3.145820, -2.963815, -2.674555, -2.420076, -2.056549, -1.049387),
+                span_tail_scale=1.625168,
+            ),
+            "neg_fdg_norm": MetricCalibration(
+                human_knots=(-0.057274, -0.031262, -0.015132, 0.002978, 0.027191, 0.055197, 0.098706, 0.107746, 0.127448, 0.174274, 0.188075, 0.201515, 0.221390),
+                tail_scale=0.047116,
+                auroc=0.3663, oof_auroc=0.3661, weak=True, direction="higher_is_ai",
+                human_median=0.027191, ai_median=0.008222,
+                human_cutoff=0.098706, ai_cutoff=0.174274, strict_ai_cutoff=0.201515,
+                scale_human=-0.031262, scale_ai=0.213294,
+                tpr_at_5pct_fpr=0.0000, tpr_at_1pct_fpr=0.0000, n_human=146, n_ai=276,
+                span_knots=(-0.175162, -0.126628, -0.100165, -0.054825, -0.001885, 0.029740, 0.066910, 0.082618, 0.104170, 0.134887, 0.163815, 0.201955, 0.299745),
+                span_tail_scale=0.164858,
+            ),
+        },
+        "paper": {
+            "lrr": MetricCalibration(
+                human_knots=(1.834554, 1.877895, 1.898009, 1.928414, 1.980402, 2.005331, 2.031587, 2.072147, 2.113237, 2.166015, 2.182514, 2.202194, 2.215403),
+                tail_scale=0.049388,
+                auroc=0.5847, oof_auroc=0.5787, weak=True, direction="higher_is_ai",
+                human_median=1.980402, ai_median=2.005409,
+                human_cutoff=2.031587, ai_cutoff=2.166015, strict_ai_cutoff=2.202194,
+                scale_human=1.877895, scale_ai=2.294640,
+                tpr_at_5pct_fpr=0.1250, tpr_at_1pct_fpr=0.1012, n_human=56, n_ai=168,
+                span_knots=(1.764854, 1.814272, 1.845825, 1.904395, 1.982535, 2.034943, 2.111540, 2.150432, 2.202430, 2.307270, 2.416200, 2.583236, 3.248323),
+                span_tail_scale=0.941053,
+            ),
+            "log_rank": MetricCalibration(
+                human_knots=(-1.952759, -1.673050, -1.620566, -1.515791, -1.310580, -1.159004, -0.981785, -0.954542, -0.891467, -0.825261, -0.738587, -0.623016, -0.541210),
+                tail_scale=0.284052,
+                auroc=0.5065, oof_auroc=0.5107, weak=True, direction="higher_is_ai",
+                human_median=-1.310580, ai_median=-1.289863,
+                human_cutoff=-0.981785, ai_cutoff=-0.825261, strict_ai_cutoff=-0.623016,
+                scale_human=-1.673050, scale_ai=-0.552003,
+                tpr_at_5pct_fpr=0.0476, tpr_at_1pct_fpr=0.0119, n_human=56, n_ai=168,
+                span_knots=(-2.233653, -1.977645, -1.836615, -1.608867, -1.336540, -1.163690, -0.943580, -0.839982, -0.730460, -0.575100, -0.454866, -0.324656, -0.073697),
+                span_tail_scale=0.501403,
+            ),
+            "lastde": MetricCalibration(
+                human_knots=(-4.605141, -4.222378, -4.107601, -4.010926, -3.760165, -3.583437, -3.325464, -3.188178, -3.082597, -2.907907, -2.786556, -2.646078, -2.499400),
+                tail_scale=0.408506,
+                auroc=0.5591, oof_auroc=0.5631, weak=True, direction="higher_is_ai",
+                human_median=-3.760165, ai_median=-3.588641,
+                human_cutoff=-3.325464, ai_cutoff=-2.907907, strict_ai_cutoff=-2.646078,
+                scale_human=-4.222378, scale_ai=-2.543952,
+                tpr_at_5pct_fpr=0.1012, tpr_at_1pct_fpr=0.0476, n_human=56, n_ai=168,
+                span_knots=(-4.932936, -4.575413, -4.404095, -4.126330, -3.791235, -3.569370, -3.288360, -3.145820, -2.963815, -2.674555, -2.420076, -2.056549, -1.049387),
+                span_tail_scale=1.625168,
+            ),
+            "neg_fdg_norm": MetricCalibration(
+                human_knots=(-0.056537, -0.043383, -0.017557, -0.011588, 0.003052, 0.011364, 0.020894, 0.023401, 0.027158, 0.044816, 0.056179, 0.060508, 0.060986),
+                tail_scale=0.016170,
+                auroc=0.8015, oof_auroc=0.8023, weak=False, direction="higher_is_ai",
+                human_median=0.003052, ai_median=0.081363,
+                human_cutoff=0.020894, ai_cutoff=0.044816, strict_ai_cutoff=0.060508,
+                scale_human=-0.043383, scale_ai=0.124256,
+                tpr_at_5pct_fpr=0.6923, tpr_at_1pct_fpr=0.6410, n_human=56, n_ai=168,
+                span_knots=(-0.175162, -0.126628, -0.100165, -0.054825, -0.001885, 0.029740, 0.066910, 0.082618, 0.104170, 0.134887, 0.163815, 0.201955, 0.299745),
+                span_tail_scale=0.164858,
+            ),
+        },
+    },
+    "qwen3.5-4b-contrast": {
+        "general": {
+            "delta_lrr": MetricCalibration(
+                human_knots=(-0.022784, -0.014929, -0.012218, -0.007405, 0.002173, 0.006457, 0.018339, 0.025275, 0.029246, 0.043372, 0.051249, 0.068340, 0.134659),
+                tail_scale=0.091287,
+                auroc=0.8890, oof_auroc=0.8885, weak=False, direction="higher_is_ai",
+                human_median=0.002173, ai_median=0.050882,
+                human_cutoff=0.018339, ai_cutoff=0.043372, strict_ai_cutoff=0.068340,
+                scale_human=-0.014929, scale_ai=0.113448,
+                tpr_at_5pct_fpr=0.6477, tpr_at_1pct_fpr=0.2841, n_human=96, n_ai=176,
+                span_knots=(-0.286444, -0.105995, -0.066740, -0.032337, -0.004790, 0.008380, 0.024540, 0.031603, 0.041415, 0.058335, 0.077662, 0.111496, 0.263078),
+                span_tail_scale=0.204743,
+            ),
+            "delta_log_rank": MetricCalibration(
+                human_knots=(-0.195437, -0.179798, -0.158785, -0.111431, -0.078771, -0.070414, -0.063499, -0.062351, -0.058509, -0.054488, -0.052727, -0.046283, -0.044694),
+                tail_scale=0.023672,
+                auroc=0.7710, oof_auroc=0.7829, weak=False, direction="higher_is_ai",
+                human_median=-0.078771, ai_median=-0.041215,
+                human_cutoff=-0.063499, ai_cutoff=-0.054488, strict_ai_cutoff=-0.046283,
+                scale_human=-0.179798, scale_ai=0.026946,
+                tpr_at_5pct_fpr=0.6193, tpr_at_1pct_fpr=0.5682, n_human=96, n_ai=176,
+                span_knots=(-0.194685, -0.148068, -0.128005, -0.096070, -0.066510, -0.050940, -0.034350, -0.027467, -0.019055, -0.005530, 0.006293, 0.019465, 0.047355),
+                span_tail_scale=0.052885,
+            ),
+            "delta_ll": MetricCalibration(
+                human_knots=(-0.413825, -0.362003, -0.328329, -0.247973, -0.155143, -0.133062, -0.123454, -0.120834, -0.115660, -0.112511, -0.101125, -0.092860, -0.091235),
+                tail_scale=0.060804,
+                auroc=0.5267, oof_auroc=0.5320, weak=True, direction="higher_is_ai",
+                human_median=-0.155143, ai_median=-0.153677,
+                human_cutoff=-0.123454, ai_cutoff=-0.112511, strict_ai_cutoff=-0.092860,
+                scale_human=-0.362003, scale_ai=-0.050078,
+                tpr_at_5pct_fpr=0.1818, tpr_at_1pct_fpr=0.1250, n_human=96, n_ai=176,
+                span_knots=(-0.345841, -0.256745, -0.221920, -0.170510, -0.122380, -0.098870, -0.072800, -0.062397, -0.049280, -0.031425, -0.015835, 0.002073, 0.036291),
+                span_tail_scale=0.067716,
+            ),
+            "delta_neg_fdg_norm": MetricCalibration(
+                human_knots=(0.114352, 0.127498, 0.139819, 0.165930, 0.199192, 0.216950, 0.236622, 0.263286, 0.287358, 0.349429, 0.397491, 0.427204, 0.434754),
+                tail_scale=0.085325,
+                auroc=0.9504, oof_auroc=0.9510, weak=False, direction="higher_is_ai",
+                human_median=0.199192, ai_median=0.371094,
+                human_cutoff=0.236622, ai_cutoff=0.349429, strict_ai_cutoff=0.427204,
+                scale_human=0.127498, scale_ai=0.562514,
+                tpr_at_5pct_fpr=0.6136, tpr_at_1pct_fpr=0.3011, n_human=96, n_ai=176,
+                span_knots=(0.036298, 0.074755, 0.098385, 0.138430, 0.177195, 0.199950, 0.231000, 0.246833, 0.266955, 0.306528, 0.349668, 0.401911, 0.636768),
+                span_tail_scale=0.330241,
+            ),
+            "neg_fdg_norm": MetricCalibration(
+                human_knots=(0.094785, 0.123150, 0.137682, 0.175945, 0.221679, 0.243809, 0.308635, 0.339390, 0.355333, 0.413860, 0.425748, 0.453591, 0.482931),
+                tail_scale=0.069070,
+                auroc=0.9057, oof_auroc=0.9021, weak=False, direction="higher_is_ai",
+                human_median=0.221679, ai_median=0.405986,
+                human_cutoff=0.308635, ai_cutoff=0.413860, strict_ai_cutoff=0.453591,
+                scale_human=0.123150, scale_ai=0.595778,
+                tpr_at_5pct_fpr=0.4602, tpr_at_1pct_fpr=0.2500, n_human=96, n_ai=176,
+                span_knots=(-0.058179, 0.006387, 0.044695, 0.108580, 0.179945, 0.221427, 0.270950, 0.293253, 0.323830, 0.370482, 0.412127, 0.468541, 0.667633),
+                span_tail_scale=0.297150,
+            ),
+            "lrr": MetricCalibration(
+                human_knots=(1.793145, 1.830419, 1.879094, 1.926083, 1.977966, 2.013884, 2.072333, 2.097465, 2.131021, 2.158603, 2.174737, 2.198005, 2.223489),
+                tail_scale=0.069171,
+                auroc=0.6577, oof_auroc=0.6461, weak=False, direction="higher_is_ai",
+                human_median=1.977966, ai_median=2.028573,
+                human_cutoff=2.072333, ai_cutoff=2.158603, strict_ai_cutoff=2.198005,
+                scale_human=1.830419, scale_ai=2.226017,
+                tpr_at_5pct_fpr=0.1705, tpr_at_1pct_fpr=0.0795, n_human=96, n_ai=176,
+                span_knots=(1.769150, 1.818500, 1.847305, 1.902855, 1.974860, 2.023823, 2.089230, 2.123063, 2.168565, 2.250322, 2.350996, 2.503017, 3.182273),
+                span_tail_scale=0.931950,
+            ),
+            "log_rank": MetricCalibration(
+                human_knots=(-2.183873, -2.037892, -1.940824, -1.607146, -1.381157, -1.206435, -1.085405, -1.043012, -1.000790, -0.893823, -0.862729, -0.746588, -0.593632),
+                tail_scale=0.300191,
+                auroc=0.4830, oof_auroc=0.4788, weak=True, direction="higher_is_ai",
+                human_median=-1.381157, ai_median=-1.414624,
+                human_cutoff=-1.085405, ai_cutoff=-0.893823, strict_ai_cutoff=-0.746588,
+                scale_human=-2.037892, scale_ai=-0.671540,
+                tpr_at_5pct_fpr=0.0227, tpr_at_1pct_fpr=0.0000, n_human=96, n_ai=176,
+                span_knots=(-2.317695, -2.060137, -1.915760, -1.682300, -1.409170, -1.233710, -1.006740, -0.903728, -0.791875, -0.641713, -0.492726, -0.360058, -0.092986),
+                span_tail_scale=0.548727,
+            ),
+            "lastde": MetricCalibration(
+                human_knots=(-5.361404, -4.990968, -4.752219, -4.383563, -4.103460, -3.932229, -3.748122, -3.634948, -3.412175, -3.288656, -3.123454, -2.990862, -2.796232),
+                tail_scale=0.492424,
+                auroc=0.4580, oof_auroc=0.4622, weak=True, direction="higher_is_ai",
+                human_median=-4.103460, ai_median=-4.206098,
+                human_cutoff=-3.748122, ai_cutoff=-3.288656, strict_ai_cutoff=-2.990862,
+                scale_human=-4.990968, scale_ai=-2.867756,
+                tpr_at_5pct_fpr=0.0114, tpr_at_1pct_fpr=0.0057, n_human=96, n_ai=176,
+                span_knots=(-5.214216, -4.876010, -4.704720, -4.419035, -4.072200, -3.852095, -3.548900, -3.411577, -3.228175, -2.894157, -2.625477, -2.348421, -1.349286),
+                span_tail_scale=1.544871,
+            ),
+        },
+        "paper": {
+            "delta_lrr": MetricCalibration(
+                human_knots=(-0.018982, -0.015473, -0.013473, -0.009338, -0.004658, 0.001086, 0.004974, 0.006389, 0.006762, 0.007410, 0.009915, 0.012432, 0.014106),
+                tail_scale=0.006696,
+                auroc=0.9541, oof_auroc=0.9554, weak=False, direction="higher_is_ai",
+                human_median=-0.004658, ai_median=0.050882,
+                human_cutoff=0.004974, ai_cutoff=0.007410, strict_ai_cutoff=0.012432,
+                scale_human=-0.015473, scale_ai=0.103894,
+                tpr_at_5pct_fpr=0.9492, tpr_at_1pct_fpr=0.9153, n_human=56, n_ai=118,
+                span_knots=(-0.286444, -0.105995, -0.066740, -0.032337, -0.004790, 0.008380, 0.024540, 0.031603, 0.041415, 0.058335, 0.077662, 0.111496, 0.263078),
+                span_tail_scale=0.204743,
+            ),
+            "delta_log_rank": MetricCalibration(
+                human_knots=(-0.094330, -0.087628, -0.085756, -0.076752, -0.066220, -0.063792, -0.061188, -0.057707, -0.054605, -0.053590, -0.048434, -0.045539, -0.044619),
+                tail_scale=0.008971,
+                auroc=0.9325, oof_auroc=0.9277, weak=False, direction="higher_is_ai",
+                human_median=-0.066220, ai_median=-0.027748,
+                human_cutoff=-0.061188, ai_cutoff=-0.053590, strict_ai_cutoff=-0.045539,
+                scale_human=-0.087628, scale_ai=0.003475,
+                tpr_at_5pct_fpr=0.8333, tpr_at_1pct_fpr=0.8077, n_human=56, n_ai=118,
+                span_knots=(-0.194685, -0.148068, -0.128005, -0.096070, -0.066510, -0.050940, -0.034350, -0.027467, -0.019055, -0.005530, 0.006293, 0.019465, 0.047355),
+                span_tail_scale=0.052885,
+            ),
+            "delta_ll": MetricCalibration(
+                human_knots=(-0.184601, -0.174486, -0.161373, -0.141912, -0.130360, -0.123973, -0.117009, -0.114394, -0.113172, -0.101174, -0.096000, -0.092100, -0.091159),
+                tail_scale=0.010901,
+                auroc=0.3360, oof_auroc=0.3386, weak=True, direction="higher_is_ai",
+                human_median=-0.130360, ai_median=-0.150014,
+                human_cutoff=-0.117009, ai_cutoff=-0.101174, strict_ai_cutoff=-0.092100,
+                scale_human=-0.174486, scale_ai=-0.083755,
+                tpr_at_5pct_fpr=0.1441, tpr_at_1pct_fpr=0.0932, n_human=56, n_ai=118,
+                span_knots=(-0.345841, -0.256745, -0.221920, -0.170510, -0.122380, -0.098870, -0.072800, -0.062397, -0.049280, -0.031425, -0.015835, 0.002073, 0.036291),
+                span_tail_scale=0.067716,
+            ),
+            "delta_neg_fdg_norm": MetricCalibration(
+                human_knots=(0.113924, 0.122999, 0.134756, 0.155469, 0.182852, 0.199378, 0.211754, 0.216451, 0.219660, 0.226670, 0.233759, 0.272405, 0.312732),
+                tail_scale=0.086062,
+                auroc=0.9891, oof_auroc=0.9880, weak=False, direction="higher_is_ai",
+                human_median=0.182852, ai_median=0.362633,
+                human_cutoff=0.211754, ai_cutoff=0.226670, strict_ai_cutoff=0.272405,
+                scale_human=0.122999, scale_ai=0.516024,
+                tpr_at_5pct_fpr=0.9831, tpr_at_1pct_fpr=0.9576, n_human=56, n_ai=118,
+                span_knots=(0.036298, 0.074755, 0.098385, 0.138430, 0.177195, 0.199950, 0.231000, 0.246833, 0.266955, 0.306528, 0.349668, 0.401911, 0.636768),
+                span_tail_scale=0.330241,
+            ),
+            "neg_fdg_norm": MetricCalibration(
+                human_knots=(0.077084, 0.110340, 0.125302, 0.156753, 0.185384, 0.212838, 0.219973, 0.224211, 0.228175, 0.255967, 0.278716, 0.297593, 0.305368),
+                tail_scale=0.049401,
+                auroc=0.9796, oof_auroc=0.9782, weak=False, direction="higher_is_ai",
+                human_median=0.185384, ai_median=0.407340,
+                human_cutoff=0.219973, ai_cutoff=0.255967, strict_ai_cutoff=0.297593,
+                scale_human=0.110340, scale_ai=0.557239,
+                tpr_at_5pct_fpr=0.9407, tpr_at_1pct_fpr=0.9068, n_human=56, n_ai=118,
+                span_knots=(-0.058179, 0.006387, 0.044695, 0.108580, 0.179945, 0.221427, 0.270950, 0.293253, 0.323830, 0.370482, 0.412127, 0.468541, 0.667633),
+                span_tail_scale=0.297150,
+            ),
+            "lrr": MetricCalibration(
+                human_knots=(1.837405, 1.882766, 1.891589, 1.935040, 1.973757, 1.999134, 2.032052, 2.065931, 2.101989, 2.158603, 2.167914, 2.183774, 2.195241),
+                tail_scale=0.041659,
+                auroc=0.7111, oof_auroc=0.7075, weak=False, direction="higher_is_ai",
+                human_median=1.973757, ai_median=2.044808,
+                human_cutoff=2.032052, ai_cutoff=2.158603, strict_ai_cutoff=2.183774,
+                scale_human=1.882766, scale_ai=2.266001,
+                tpr_at_5pct_fpr=0.2034, tpr_at_1pct_fpr=0.1186, n_human=56, n_ai=118,
+                span_knots=(1.769150, 1.818500, 1.847305, 1.902855, 1.974860, 2.023823, 2.089230, 2.123063, 2.168565, 2.250322, 2.350996, 2.503017, 3.182273),
+                span_tail_scale=0.931950,
+            ),
+            "log_rank": MetricCalibration(
+                human_knots=(-2.045196, -1.743322, -1.708976, -1.590407, -1.381994, -1.225441, -1.047416, -1.010754, -0.953712, -0.883235, -0.792319, -0.675030, -0.586476),
+                tail_scale=0.296759,
+                auroc=0.5017, oof_auroc=0.4787, weak=True, direction="higher_is_ai",
+                human_median=-1.381994, ai_median=-1.391024,
+                human_cutoff=-1.047416, ai_cutoff=-0.883235, strict_ai_cutoff=-0.675030,
+                scale_human=-1.743322, scale_ai=-0.600840,
+                tpr_at_5pct_fpr=0.0254, tpr_at_1pct_fpr=0.0000, n_human=56, n_ai=118,
+                span_knots=(-2.317695, -2.060137, -1.915760, -1.682300, -1.409170, -1.233710, -1.006740, -0.903728, -0.791875, -0.641713, -0.492726, -0.360058, -0.092986),
+                span_tail_scale=0.548727,
+            ),
+            "lastde": MetricCalibration(
+                human_knots=(-4.884365, -4.512850, -4.405449, -4.302077, -4.039215, -3.842191, -3.627984, -3.424312, -3.342137, -3.180146, -3.026439, -2.899807, -2.787126),
+                tail_scale=0.393020,
+                auroc=0.3918, oof_auroc=0.3897, weak=True, direction="higher_is_ai",
+                human_median=-4.039215, ai_median=-4.173613,
+                human_cutoff=-3.627984, ai_cutoff=-3.180146, strict_ai_cutoff=-2.899807,
+                scale_human=-4.512850, scale_ai=-2.801552,
+                tpr_at_5pct_fpr=0.0169, tpr_at_1pct_fpr=0.0085, n_human=56, n_ai=118,
+                span_knots=(-5.214216, -4.876010, -4.704720, -4.419035, -4.072200, -3.852095, -3.548900, -3.411577, -3.228175, -2.894157, -2.625477, -2.348421, -1.349286),
+                span_tail_scale=1.544871,
+            ),
+        },
+    },
+}
+
+# Backwards-compatible default exports (Muse-Glimmer general baselines)
+METRIC_BASELINES: dict[str, dict[str, Any]] = {
+    m: CALIBRATION_TABLE["muse-glimmer"]["general"][m].to_baseline_dict()
+    for m in METRIC_KEYS
+}
+QWEN35_4B_BASELINES: dict[str, dict[str, Any]] = {
+    m: CALIBRATION_TABLE["qwen3.5-4b"]["general"][m].to_baseline_dict()
+    for m in METRIC_KEYS
+}
+
+
+def get_calibration_profiles(model_id: str) -> dict[str, dict[str, dict[str, Any]]]:
+    resolved_model_id = model_id if model_id in CALIBRATION_TABLE else "muse-glimmer"
+    table = CALIBRATION_TABLE[resolved_model_id]
+    keys = MODEL_METRIC_KEYS[resolved_model_id]
+    return {
+        b: {m: table[b][m].to_profile_dict() for m in keys}
+        for b in VALID_BASELINES
+    }
+
+
+def resolve_calibration(
+    model_id: str,
+    baseline: str = "paper",
+    metric: str = "auto",
+) -> tuple[str, str, MetricCalibration, dict[str, dict[str, Any]]]:
+    if baseline not in VALID_BASELINES:
+        raise ValueError(f"Invalid baseline {baseline!r}; expected one of {VALID_BASELINES}")
+    if metric not in VALID_METRICS:
+        raise ValueError(f"Invalid metric {metric!r}; expected one of {VALID_METRICS}")
+    resolved_model_id = model_id if model_id in CALIBRATION_TABLE else "muse-glimmer"
+    keys = MODEL_METRIC_KEYS[resolved_model_id]
+    resolved_metric = (
+        DEFAULT_PRIMARY_METRIC[resolved_model_id] if metric == "auto" else metric
+    )
+    if resolved_metric not in keys:
+        raise ValueError(
+            f"Metric {resolved_metric!r} is not supported for model {resolved_model_id!r}; "
+            f"expected one of {keys}"
+        )
+    b_map = CALIBRATION_TABLE[resolved_model_id][baseline]
+    baselines = {m: b_map[m].to_baseline_dict() for m in keys}
+    return baseline, resolved_metric, b_map[resolved_metric], baselines
+
+
+_MIN_FRAG_NON_WS = 20
+_NEWLINE_SPLIT_RE = re.compile(r"(\n+)")
+_SENT_END_RE = re.compile(r"(?:[。！？!?]+|\.(?=\s|$))[”’\"』」）)\]]*\s*")
+
+
+def compute_human_percentile(
+    value: float,
+    calib: MetricCalibration,
+    *,
+    use_span: bool = False,
+) -> float:
+    """Estimate empirical human CDF percentile with smooth exponential tails.
+
+    When `use_span=True` and the calibration profile provides dedicated chunked-span
+    quantiles (`span_knots` / `span_tail_scale`), those are used instead of the
+    document-level `human_knots` / `tail_scale`.
+    """
+    v = float(value)
+    if use_span and calib.span_knots is not None and calib.span_tail_scale is not None:
+        knots = calib.span_knots
+        raw_ts = calib.span_tail_scale
+    else:
+        knots = calib.human_knots
+        raw_ts = calib.tail_scale
+    if calib.direction == "lower_is_ai":
+        v = -v
+        knots = tuple(-k for k in reversed(knots))
+    ts = max(float(raw_ts), 1e-9)
+    if v <= knots[0]:
+        return float(0.01 * math.exp(-(knots[0] - v) / ts))
+    if v >= knots[-1]:
+        return float(1.0 - 0.001 * math.exp(-(v - knots[-1]) / ts))
+    for i in range(len(knots) - 1):
+        lo = knots[i]
+        hi = knots[i + 1]
+        if v <= hi:
+            if hi <= lo + 1e-12:
+                return float(HUMAN_KNOT_PROBS[i + 1])
+            t = (v - lo) / (hi - lo)
+            return float(
+                HUMAN_KNOT_PROBS[i] + t * (HUMAN_KNOT_PROBS[i + 1] - HUMAN_KNOT_PROBS[i])
+            )
+    return float(HUMAN_KNOT_PROBS[-1])
+
+
+def fpr_score_from_percentile(hp: float) -> float:
+    """Map human percentile to FPR-anchored [0, 1] risk score."""
+    p = min(1.0, max(0.0, float(hp)))
+    for i in range(len(FPR_SCORE_XP) - 1):
+        x0, x1 = FPR_SCORE_XP[i], FPR_SCORE_XP[i + 1]
+        if p <= x1:
+            y0, y1 = FPR_SCORE_FP[i], FPR_SCORE_FP[i + 1]
+            t = (p - x0) / max(x1 - x0, 1e-12)
+            return float(y0 + t * (y1 - y0))
+    return 1.0
+
+
+def _clean_opt(val: Optional[float]) -> Optional[float]:
+    if val is None or not math.isfinite(val):
+        return None
+    return float(val)
+
+
+def _count_non_ws(s: str) -> int:
+    return sum(1 for ch in s if not ch.isspace())
+
+
+def _level_from_prob(prob: float) -> str:
+    if prob >= 0.65:
+        return "high"
+    if prob >= 0.40:
+        return "medium"
+    return "low"
+
+
+def _split_paragraph_sentences(para: str) -> list[str]:
+    if not para:
+        return []
+    pieces: list[str] = []
+    pos = 0
+    for m in _SENT_END_RE.finditer(para):
+        pieces.append(para[pos : m.end()])
+        pos = m.end()
+    if pos < len(para):
+        pieces.append(para[pos:])
+    if len(pieces) <= 1:
+        return pieces
+
+    # Merge fragments with < 20 non-whitespace chars inside the same paragraph.
+    merged: list[str] = []
+    i = 0
+    while i < len(pieces):
+        cur = pieces[i]
+        if _count_non_ws(cur) < _MIN_FRAG_NON_WS:
+            if not merged and i + 1 < len(pieces):
+                pieces[i + 1] = cur + pieces[i + 1]
+            elif merged:
+                merged[-1] = merged[-1] + cur
+            else:
+                merged.append(cur)
+        else:
+            merged.append(cur)
+        i += 1
+    return merged
+
+
+def segment_spans(text: str) -> list[dict[str, Any]]:
+    """Split text into contiguous, lossless sentence and newline-break spans."""
+    if not text:
+        return []
+    spans: list[dict[str, Any]] = []
+    cursor = 0
+    idx = 0
+    for part in _NEWLINE_SPLIT_RE.split(text):
+        if not part:
+            continue
+        if part.startswith("\n"):
+            end = cursor + len(part)
+            spans.append(
+                {
+                    "index": idx,
+                    "start": cursor,
+                    "end": end,
+                    "text": part,
+                    "is_break": True,
+                }
+            )
+            cursor = end
+            idx += 1
+        else:
+            for sent in _split_paragraph_sentences(part):
+                end = cursor + len(sent)
+                spans.append(
+                    {
+                        "index": idx,
+                        "start": cursor,
+                        "end": end,
+                        "text": sent,
+                        "is_break": False,
+                    }
+                )
+                cursor = end
+                idx += 1
+    return spans
+
+
+def _subset_rank_metrics(
+    log_probs: np.ndarray,
+    log_ranks: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[Optional[float], Optional[float], Optional[float]]:
+    """Compute weighted (lrr, log_rank, ll) matching cpp/metrics_math.hpp exactly.
+
+    cpp/metrics_math.hpp uses 1-based exact ranks:
+      log_rank = -mean(log(rank))
+      lrr      = (-mean(log_prob)) / max(1e-6, mean(log(rank)))
+    """
+    valid = np.isfinite(log_probs) & np.isfinite(log_ranks) & (weights > 0.0)
+    if not np.any(valid):
+        return None, None, None
+    w = weights[valid]
+    w_sum = float(np.sum(w))
+    if w_sum <= 0.0:
+        return None, None, None
+    ll = float(np.sum(w * log_probs[valid]) / w_sum)
+    mean_log_r = float(np.sum(w * log_ranks[valid]) / w_sum)
+    log_rank = -mean_log_r
+    lrr = (-ll) / max(1e-6, mean_log_r)
+    return _clean_opt(lrr), _clean_opt(log_rank), _clean_opt(ll)
+
+
+def _subset_neg_fdg_norm(
+    log_probs: np.ndarray,
+    mus: np.ndarray,
+    vars_: np.ndarray,
+    weights: np.ndarray,
+) -> Optional[float]:
+    """Compute weighted `-FDG / sqrt(T)` (higher = more AI).
+
+    Given per-token observed log-prob `l_t`, expectation `mu_t`, variance `var_t`,
+    and weights `w_t >= 0` (`W = sum(w_t)`):
+      neg_fdg_norm(w) = -sum(w_t * (l_t - mu_t)) / sqrt(W * sum(w_t * var_t) + 1e-12)
+    """
+    valid = (
+        np.isfinite(log_probs)
+        & np.isfinite(mus)
+        & np.isfinite(vars_)
+        & np.isfinite(weights)
+        & (weights > 0.0)
+    )
+    if not np.any(valid):
+        return None
+    w = weights[valid]
+    w_sum = float(np.sum(w))
+    if w_sum <= 0.0:
+        return None
+    var_v = np.maximum(vars_[valid], 0.0)
+    num = -float(np.sum(w * (log_probs[valid] - mus[valid])))
+    den = math.sqrt(max(0.0, w_sum * float(np.sum(w * var_v))) + 1e-12)
+    return _clean_opt(num / den)
+
+
+def compute_windowed_lastde(
+    log_probs: np.ndarray, window_tokens: int = LASTDE_WINDOW_TOKENS
+) -> Optional[float]:
+    """Length-invariant document Lastde: mean over fixed ~280-token windows."""
+    valid = log_probs[np.isfinite(log_probs)]
+    n = int(valid.shape[0])
+    if n < MIN_LASTDE_TOKENS:
+        return None
+    if n <= window_tokens:
+        return _clean_opt(compute_lastde(valid))
+    vals: list[float] = []
+    for start in range(0, n, window_tokens):
+        chunk = valid[start : start + window_tokens]
+        if chunk.shape[0] < window_tokens // 2 and vals:
+            continue
+        if chunk.shape[0] >= MIN_LASTDE_TOKENS:
+            v = compute_lastde(chunk)
+            if math.isfinite(v):
+                vals.append(v)
+    if not vals:
+        return None
+    return _clean_opt(float(np.mean(vals)))
+
+
+def _local_window_lastde(
+    log_probs: np.ndarray, lo_idx: int, hi_idx: int, window_tokens: int = LASTDE_WINDOW_TOKENS
+) -> Optional[float]:
+    """Compute Lastde over a fixed-width local window centered on [lo_idx, hi_idx]."""
+    n = int(log_probs.shape[0])
+    if n < MIN_LASTDE_TOKENS:
+        return None
+    if n <= window_tokens:
+        sub = log_probs[np.isfinite(log_probs)]
+        return _clean_opt(compute_lastde(sub)) if sub.shape[0] >= MIN_LASTDE_TOKENS else None
+    center = (lo_idx + hi_idx) // 2
+    half = window_tokens // 2
+    w_start = max(0, center - half)
+    w_end = min(n, w_start + window_tokens)
+    if w_end - w_start < window_tokens:
+        w_start = max(0, w_end - window_tokens)
+    sub = log_probs[w_start:w_end]
+    sub = sub[np.isfinite(sub)]
+    if sub.shape[0] < MIN_LASTDE_TOKENS:
+        return None
+    return _clean_opt(compute_lastde(sub))
+
+
+def _opt_diff(a: Optional[float], b: Optional[float]) -> Optional[float]:
+    if a is None or b is None:
+        return None
+    return _clean_opt(a - b)
+
+
+def analyze_processed_text(
+    processed_text: str,
+    token_result: dict[str, Any],
+    *,
+    model_name: str = "Muse-Glimmer-1.5-30B-Q4_K",
+    model_id: str = "muse-glimmer",
+    baseline: str = "paper",
+    metric: str = "auto",
+) -> dict[str, Any]:
+    """Compute document summary and kernel-smoothed sentence-level AI probabilities."""
+    resolved_baseline, primary_metric, calib, baselines = resolve_calibration(
+        model_id, baseline=baseline, metric=metric
+    )
+    resolved_model_id = model_id if model_id in CALIBRATION_TABLE else "muse-glimmer"
+    available_metrics = list(MODEL_METRIC_KEYS[resolved_model_id])
+
+    base_spans = segment_spans(processed_text)
+    offsets: list[tuple[int, int]] = token_result.get("token_offsets", [])
+    scored_indices = np.asarray(token_result.get("scored_token_indices", []), dtype=np.int64)
+    log_probs = np.asarray(token_result.get("log_probs", []), dtype=np.float64)
+    ranks = np.asarray(token_result.get("ranks", []), dtype=np.float64)
+    log_ranks = np.log(np.maximum(ranks, 1.0)) if ranks.size > 0 else np.empty(0, dtype=np.float64)
+
+    raw_base_lp = token_result.get("base_log_probs")
+    raw_base_rk = token_result.get("base_ranks")
+    has_contrast = raw_base_lp is not None and raw_base_rk is not None
+    if has_contrast:
+        base_log_probs = np.asarray(raw_base_lp, dtype=np.float64)
+        base_ranks = np.asarray(raw_base_rk, dtype=np.float64)
+        base_log_ranks = (
+            np.log(np.maximum(base_ranks, 1.0))
+            if base_ranks.size > 0
+            else np.empty(0, dtype=np.float64)
+        )
+        if base_log_probs.shape[0] != scored_indices.shape[0] or base_ranks.shape[0] != scored_indices.shape[0]:
+            raise ValueError(
+                "Contrast arrays (base_log_probs, base_ranks) must match scored_token_indices length."
+            )
+    else:
+        base_log_probs = np.empty(0, dtype=np.float64)
+        base_log_ranks = np.empty(0, dtype=np.float64)
+
+    raw_mus = token_result.get("mus")
+    raw_vars = token_result.get("vars")
+    has_fdg = raw_mus is not None and raw_vars is not None
+    if has_fdg:
+        tok_mus = np.asarray(raw_mus, dtype=np.float64)
+        tok_vars = np.asarray(raw_vars, dtype=np.float64)
+        if tok_mus.shape[0] != scored_indices.shape[0] or tok_vars.shape[0] != scored_indices.shape[0]:
+            raise ValueError(
+                "FDG arrays (mus, vars) must match scored_token_indices length."
+            )
+    else:
+        tok_mus = np.empty(0, dtype=np.float64)
+        tok_vars = np.empty(0, dtype=np.float64)
+
+    raw_base_mus = token_result.get("base_mus")
+    raw_base_vars = token_result.get("base_vars")
+    has_base_fdg = has_contrast and raw_base_mus is not None and raw_base_vars is not None
+    if has_base_fdg:
+        base_mus = np.asarray(raw_base_mus, dtype=np.float64)
+        base_vars = np.asarray(raw_base_vars, dtype=np.float64)
+        if base_mus.shape[0] != scored_indices.shape[0] or base_vars.shape[0] != scored_indices.shape[0]:
+            raise ValueError(
+                "Base FDG arrays (base_mus, base_vars) must match scored_token_indices length."
+            )
+    else:
+        base_mus = np.empty(0, dtype=np.float64)
+        base_vars = np.empty(0, dtype=np.float64)
+
+    n_scored = int(scored_indices.shape[0])
+    if n_scored > 0:
+        tok_starts = np.array([offsets[int(ti)][0] for ti in scored_indices], dtype=np.int64)
+        tok_ends = np.array([offsets[int(ti)][1] for ti in scored_indices], dtype=np.int64)
+        tok_mids = 0.5 * (tok_starts + tok_ends)
+        ones = np.ones(n_scored, dtype=np.float64)
+        global_lrr, global_log_rank, global_ll = _subset_rank_metrics(
+            log_probs, log_ranks, ones
+        )
+        global_lastde = compute_windowed_lastde(log_probs)
+        global_neg_fdg_norm = (
+            _subset_neg_fdg_norm(log_probs, tok_mus, tok_vars, ones)
+            if has_fdg
+            else None
+        )
+        if has_contrast:
+            base_g_lrr, base_g_log_rank, base_g_ll = _subset_rank_metrics(
+                base_log_probs, base_log_ranks, ones
+            )
+            global_delta_lrr = _opt_diff(global_lrr, base_g_lrr)
+            global_delta_log_rank = _opt_diff(global_log_rank, base_g_log_rank)
+            global_delta_ll = _opt_diff(global_ll, base_g_ll)
+            if has_base_fdg:
+                base_g_neg_fdg_norm = _subset_neg_fdg_norm(
+                    base_log_probs, base_mus, base_vars, ones
+                )
+                global_delta_neg_fdg_norm = _opt_diff(
+                    global_neg_fdg_norm, base_g_neg_fdg_norm
+                )
+            else:
+                global_delta_neg_fdg_norm = None
+        else:
+            global_delta_lrr = global_delta_log_rank = global_delta_ll = None
+            global_delta_neg_fdg_norm = None
+    else:
+        tok_starts = np.empty(0, dtype=np.int64)
+        tok_ends = np.empty(0, dtype=np.int64)
+        tok_mids = np.empty(0, dtype=np.float64)
+        global_lrr = global_log_rank = global_ll = None
+        global_lastde = None
+        global_neg_fdg_norm = None
+        global_delta_lrr = global_delta_log_rank = global_delta_ll = None
+        global_delta_neg_fdg_norm = None
+
+    out_spans: list[dict[str, Any]] = []
+    prose_weights: list[float] = []
+    high_risk_weight = 0.0
+
+    for sp in base_spans:
+        if sp["is_break"] or n_scored == 0:
+            out_spans.append(
+                {
+                    **sp,
+                    "n_tokens": 0,
+                    "lrr": None,
+                    "lrr_raw": None,
+                    "log_rank": None,
+                    "log_rank_raw": None,
+                    "lastde": None,
+                    "lastde_raw": None,
+                    "neg_fdg_norm": None,
+                    "neg_fdg_norm_raw": None,
+                    "delta_lrr": None,
+                    "delta_lrr_raw": None,
+                    "delta_log_rank": None,
+                    "delta_log_rank_raw": None,
+                    "delta_ll": None,
+                    "delta_ll_raw": None,
+                    "delta_neg_fdg_norm": None,
+                    "delta_neg_fdg_norm_raw": None,
+                    "ai_prob": None,
+                    "human_percentile": None,
+                    "level": "neutral",
+                }
+            )
+            continue
+
+        s_start = int(sp["start"])
+        s_end = int(sp["end"])
+        overlap_mask = (tok_ends > s_start) & (tok_starts < s_end)
+        overlap_idx = np.nonzero(overlap_mask)[0]
+
+        if overlap_idx.size > 0:
+            raw_ones = np.ones(overlap_idx.size, dtype=np.float64)
+            raw_lrr, raw_log_rank, raw_ll = _subset_rank_metrics(
+                log_probs[overlap_idx],
+                log_ranks[overlap_idx],
+                raw_ones,
+            )
+            raw_neg_fdg_norm = (
+                _subset_neg_fdg_norm(
+                    log_probs[overlap_idx],
+                    tok_mus[overlap_idx],
+                    tok_vars[overlap_idx],
+                    raw_ones,
+                )
+                if has_fdg
+                else None
+            )
+            if has_contrast:
+                raw_b_lrr, raw_b_log_rank, raw_b_ll = _subset_rank_metrics(
+                    base_log_probs[overlap_idx],
+                    base_log_ranks[overlap_idx],
+                    raw_ones,
+                )
+                raw_delta_lrr = _opt_diff(raw_lrr, raw_b_lrr)
+                raw_delta_log_rank = _opt_diff(raw_log_rank, raw_b_log_rank)
+                raw_delta_ll = _opt_diff(raw_ll, raw_b_ll)
+                if has_base_fdg:
+                    raw_b_neg_fdg_norm = _subset_neg_fdg_norm(
+                        base_log_probs[overlap_idx],
+                        base_mus[overlap_idx],
+                        base_vars[overlap_idx],
+                        raw_ones,
+                    )
+                    raw_delta_neg_fdg_norm = _opt_diff(
+                        raw_neg_fdg_norm, raw_b_neg_fdg_norm
+                    )
+                else:
+                    raw_delta_neg_fdg_norm = None
+            else:
+                raw_delta_lrr = raw_delta_log_rank = raw_delta_ll = None
+                raw_delta_neg_fdg_norm = None
+            raw_sub_lp = log_probs[overlap_idx]
+            raw_sub_lp = raw_sub_lp[np.isfinite(raw_sub_lp)]
+            raw_lastde = (
+                _clean_opt(compute_lastde(raw_sub_lp))
+                if raw_sub_lp.shape[0] >= MIN_LASTDE_TOKENS
+                else None
+            )
+            lo_arr = int(overlap_idx[0])
+            hi_arr = int(overlap_idx[-1])
+            lo_pos = int(scored_indices[lo_arr])
+            hi_pos = int(scored_indices[hi_arr])
+            span_n_tok = int(overlap_idx.size)
+        else:
+            raw_lrr = raw_log_rank = raw_lastde = raw_neg_fdg_norm = None
+            raw_delta_lrr = raw_delta_log_rank = raw_delta_ll = None
+            raw_delta_neg_fdg_norm = None
+            center_char = 0.5 * (s_start + s_end)
+            nearest = int(np.argmin(np.abs(tok_mids - center_char)))
+            lo_arr = hi_arr = nearest
+            lo_pos = hi_pos = int(scored_indices[nearest])
+            span_n_tok = 0
+
+        # Triangular kernel: weight 1.0 inside [lo_pos, hi_pos], decaying over SMOOTH_BANDWIDTH
+        dists = np.where(
+            scored_indices < lo_pos,
+            lo_pos - scored_indices,
+            np.where(scored_indices > hi_pos, scored_indices - hi_pos, 0),
+        ).astype(np.float64)
+        weights = np.maximum(0.0, 1.0 - dists / SMOOTH_BANDWIDTH)
+        sm_lrr, sm_log_rank, sm_ll = _subset_rank_metrics(log_probs, log_ranks, weights)
+        sm_lastde = _local_window_lastde(log_probs, lo_arr, hi_arr)
+        sm_neg_fdg_norm = (
+            _subset_neg_fdg_norm(log_probs, tok_mus, tok_vars, weights)
+            if has_fdg
+            else None
+        )
+        if has_contrast:
+            sm_b_lrr, sm_b_log_rank, sm_b_ll = _subset_rank_metrics(
+                base_log_probs, base_log_ranks, weights
+            )
+            sm_delta_lrr = _opt_diff(sm_lrr, sm_b_lrr)
+            sm_delta_log_rank = _opt_diff(sm_log_rank, sm_b_log_rank)
+            sm_delta_ll = _opt_diff(sm_ll, sm_b_ll)
+            if has_base_fdg:
+                sm_b_neg_fdg_norm = _subset_neg_fdg_norm(
+                    base_log_probs, base_mus, base_vars, weights
+                )
+                sm_delta_neg_fdg_norm = _opt_diff(
+                    sm_neg_fdg_norm, sm_b_neg_fdg_norm
+                )
+            else:
+                sm_delta_neg_fdg_norm = None
+        else:
+            sm_delta_lrr = sm_delta_log_rank = sm_delta_ll = None
+            sm_delta_neg_fdg_norm = None
+
+        sm_metrics = {
+            "lrr": sm_lrr,
+            "log_rank": sm_log_rank,
+            "lastde": sm_lastde,
+            "neg_fdg_norm": sm_neg_fdg_norm,
+            "delta_lrr": sm_delta_lrr,
+            "delta_log_rank": sm_delta_log_rank,
+            "delta_ll": sm_delta_ll,
+            "delta_neg_fdg_norm": sm_delta_neg_fdg_norm,
+        }
+        primary_sm_val = sm_metrics.get(primary_metric)
+        if primary_sm_val is not None and not calib.weak:
+            span_hp: Optional[float] = compute_human_percentile(
+                primary_sm_val, calib, use_span=True
+            )
+            ai_prob: Optional[float] = fpr_score_from_percentile(span_hp)
+            level = _level_from_prob(ai_prob)
+            w_tok = float(max(span_n_tok, 1))
+            prose_weights.append(w_tok)
+            if ai_prob >= 0.65:
+                high_risk_weight += w_tok
+        else:
+            span_hp = None
+            ai_prob = None
+            level = "neutral"
+
+        out_spans.append(
+            {
+                **sp,
+                "n_tokens": span_n_tok,
+                "lrr": sm_lrr,
+                "lrr_raw": raw_lrr,
+                "log_rank": sm_log_rank,
+                "log_rank_raw": raw_log_rank,
+                "lastde": sm_lastde,
+                "lastde_raw": raw_lastde,
+                "neg_fdg_norm": sm_neg_fdg_norm,
+                "neg_fdg_norm_raw": raw_neg_fdg_norm,
+                "delta_lrr": sm_delta_lrr,
+                "delta_lrr_raw": raw_delta_lrr,
+                "delta_log_rank": sm_delta_log_rank,
+                "delta_log_rank_raw": raw_delta_log_rank,
+                "delta_ll": sm_delta_ll,
+                "delta_ll_raw": raw_delta_ll,
+                "delta_neg_fdg_norm": sm_delta_neg_fdg_norm,
+                "delta_neg_fdg_norm_raw": raw_delta_neg_fdg_norm,
+                "ai_prob": _clean_opt(ai_prob),
+                "human_percentile": _clean_opt(span_hp),
+                "level": level,
+            }
+        )
+
+    global_metrics = {
+        "lrr": global_lrr,
+        "log_rank": global_log_rank,
+        "lastde": global_lastde,
+        "neg_fdg_norm": global_neg_fdg_norm,
+        "delta_lrr": global_delta_lrr,
+        "delta_log_rank": global_delta_log_rank,
+        "delta_ll": global_delta_ll,
+        "delta_neg_fdg_norm": global_delta_neg_fdg_norm,
+    }
+    primary_global_val = global_metrics.get(primary_metric)
+    if primary_global_val is None:
+        doc_hp: Optional[float] = None
+        doc_fpr: Optional[float] = None
+        ai_probability: Optional[float] = None
+        verdict = "insufficient_text"
+    elif calib.weak:
+        doc_hp = compute_human_percentile(primary_global_val, calib, use_span=False)
+        doc_fpr = 1.0 - doc_hp
+        ai_probability = None
+        verdict = "low_separation"
+    else:
+        doc_hp = compute_human_percentile(primary_global_val, calib, use_span=False)
+        doc_fpr = 1.0 - doc_hp
+        ai_probability = fpr_score_from_percentile(doc_hp)
+        verdict = (
+            "likely_ai"
+            if ai_probability >= 0.65
+            else ("likely_human" if ai_probability < 0.40 else "mixed_or_polished")
+        )
+
+    if prose_weights and not calib.weak:
+        total_w = float(sum(prose_weights))
+        high_risk_rate: Optional[float] = float(high_risk_weight / total_w)
+    else:
+        high_risk_rate = None
+
+    summary = {
+        "lrr": global_lrr,
+        "log_rank": global_log_rank,
+        "lastde": global_lastde,
+        "ll": global_ll,
+        "neg_fdg_norm": global_neg_fdg_norm,
+        "delta_lrr": global_delta_lrr,
+        "delta_log_rank": global_delta_log_rank,
+        "delta_ll": global_delta_ll,
+        "delta_neg_fdg_norm": global_delta_neg_fdg_norm,
+        "baseline": resolved_baseline,
+        "metric": primary_metric,
+        "primary_metric": primary_metric,
+        "default_metric": DEFAULT_PRIMARY_METRIC[resolved_model_id],
+        "available_metrics": available_metrics,
+        "ai_probability": _clean_opt(ai_probability),
+        "human_percentile": _clean_opt(doc_hp),
+        "estimated_fpr": _clean_opt(doc_fpr),
+        "high_risk_rate": _clean_opt(high_risk_rate),
+        "verdict": verdict,
+        "model": model_name,
+        "model_id": model_id,
+        "baselines": baselines,
+        "calibration_profiles": get_calibration_profiles(resolved_model_id),
+    }
+    return {"summary": summary, "spans": out_spans}

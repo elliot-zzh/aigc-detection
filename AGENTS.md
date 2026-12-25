@@ -1,0 +1,69 @@
+# Project Guidelines
+
+## Standing Rules
+
+- **Default model**: The web app and `InferenceEngine` default to **`qwen3.5-4b-contrast`** (`MODEL_SPECS` order: `qwen3.5-4b-contrast`, `qwen3.5-4b`, `muse-glimmer`). `AIGC_DEFAULT_MODEL` can still override this at runtime.
+- **Muse-Glimmer is frozen**: Do **not** update, re-benchmark, add new metrics to, or modify `muse-glimmer` (`bin/logit_scorer`, `cpp/`, or its 6 calibration profiles) unless explicitly requested by the user.
+- **Accuracy work targets Qwen only**: Any new metrics, prompting, preprocessing, calibration, or other accuracy improvements must be tested and applied to **`qwen3.5-4b` (single)** and **`qwen3.5-4b-contrast` (contrast)** only.
+- **Offline & tooling constraints**:
+  - Keep inference and tests strictly offline (`local_files_only=True`).
+  - Use `.venv/bin/python` / `.venv/bin/pytest` for Python and `pnpm` for Node/Vite frontends.
+  - Do not overwrite existing corpus files (`data/*`) or pre-existing benchmark baselines (`results/*_eval.json`).
+  - Never use `/Applications/Splash.app` or `/Applications/MLX-Serve.app`.
+
+## Architecture
+
+- **`aigc_detect/`** — Core Python package (`aigc-detect` CLI):
+  - `engine.py`: Framework-agnostic `InferenceEngine`, `MODEL_SPECS` registry, `MockScorer` (`AIGC_MOCK_SCORER=1`).
+  - `analyzer.py`: Sentence segmentation, kernel smoothing, `CALIBRATION_TABLE` (30 profiles total: 6 frozen `muse-glimmer`, 8 `qwen3.5-4b`, 16 `qwen3.5-4b-contrast`), `VALID_BASELINES = ("general", "paper")`, default baseline `paper`, and `DEFAULT_PRIMARY_METRIC`:
+    - `qwen3.5-4b-contrast`: `delta_neg_fdg_norm`
+    - `qwen3.5-4b`: `lastde`
+    - `muse-glimmer`: `lrr` (frozen)
+  - `metrics.py`: Pure-NumPy zero-shot metric implementations.
+  - `preprocess.py`: Modular text cleanup (`off`, `auto`, `paper`, `essay`; Unicode, HTML, LaTeX, Typst, Markdown, paper boilerplate, citations, line unwrapping).
+  - `extract.py`: Document extraction for `.pdf`, `.docx`, `.doc`, `.md`, `.tex`, `.typ`, `.txt` (with GB18030 fallback).
+  - `backends/hf_transformers.py`: Offline Hugging Face Transformers scorer (`local_files_only=True`) supporting single-model and Instruct−Base contrast scoring.
+  - `backends/llama_cpp_scorer.py`: Wrapper around local `bin/logit_scorer` (frozen).
+  - `web/server.py`: FastAPI detector backend (default port `18420`, SSE streaming at `/api/analyze/stream`).
+  - `labeler/`: Lightweight FastAPI human-labeling backend (no ML models, default port `18421`) and lossless segmenter.
+  - `cli.py`: CLI subcommands `score`, `eval`, `preprocess`, `models`, `detect`.
+- **`web/`** — React + Vite + TypeScript detector UI (default port `5173`, proxies backend `18420`).
+- **`web_labeler/`** — React + Vite + TypeScript human-labeling UI (default port `5174`, proxies backend `18421`).
+- **`cpp/`** — Frozen C++ `llama.cpp` full-logit scorer sources (local build output `cpp/build/` and binary `bin/logit_scorer` are gitignored).
+- **`scripts/`** — Active utility scripts only:
+  - `download_qwen35_4b.sh`: Downloads Qwen3.5-4B models (uses `HF_BIN` / `hf` from `PATH`, writes logs to `LOG_DIR` or `./logs`).
+  - `fit_calibration.py`: Refits and verifies `CALIBRATION_TABLE` from local `results/*.json` baselines.
+  - One-off historical benchmark/ablation scripts live under gitignored `results/scripts/`.
+- **`tests/`** — Offline pytest suite (`test_engine_and_cli.py`, `test_labeler.py`, `test_metrics.py`, `test_preprocess.py`, `test_web_backend.py`).
+
+## Common Commands
+
+- **Launch detector web app**: `./launch.sh` (backend `127.0.0.1:18420`, frontend `127.0.0.1:5173`; override via `BACKEND_PORT` / `FRONTEND_PORT`).
+- **Launch human labeler**: `./launch_labeler.sh` (backend `127.0.0.1:18421`, frontend `127.0.0.1:5174`; override via `LABELER_BACKEND_PORT`, `LABELER_FRONTEND_PORT`, `LABELER_INPUT_DIR`, `LABELER_OUTPUT_DIR`).
+- **CLI examples**:
+  - `.venv/bin/aigc-detect models --json`
+  - `.venv/bin/aigc-detect preprocess --text "..." --mode auto --json`
+  - `.venv/bin/aigc-detect detect --file path/to/doc.pdf --baseline paper --metric auto --json`
+- **Build frontends** (offline):
+  - `pnpm --dir web build`
+  - `pnpm --dir web_labeler build`
+
+## Testing
+
+- Run the full offline test suite: `.venv/bin/pytest`
+- C++ parity tests automatically skip when `bin/logit_scorer` is absent.
+- Optional external corpus retention check in `tests/test_preprocess.py`: set `AIGC_CORPUS_PATH=/path/to/corpus.jsonl` before running `.venv/bin/pytest`.
+- Backend/API tests run deterministically with `AIGC_MOCK_SCORER=1` (no model weights required).
+
+## Calibration Workflow
+
+- Calibration profiles in `aigc_detect/analyzer.py` are fitted offline from local benchmark JSON files in `results/` (never committed).
+- Verify current profiles and LOO/FPR metrics: `.venv/bin/python scripts/fit_calibration.py --verify`
+- Regenerate the Python `CALIBRATION_TABLE` literal: `.venv/bin/python scripts/fit_calibration.py --print-table`
+- Keep `muse-glimmer` profiles untouched when updating Qwen calibration.
+
+## Portability Rules
+
+- Do not hardcode user-specific absolute paths, private dataset filenames, or required local binaries in tracked code, scripts, or tests.
+- Resolve repo root dynamically (`Path(__file__).resolve()...` in Python, `BASH_SOURCE[0]` in shell scripts) and accept optional paths via environment variables or CLI flags.
+- Local artifacts (`data/`, `results/`, `logs/`, `bin/`, `cpp/build/`, `dist/`, `.venv/`, `node_modules/`, model weights) stay gitignored.
