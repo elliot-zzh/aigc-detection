@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aigc-detect"
 version = "0.1.0"
-description = "Zero-shot AIGC detection toolkit with standalone llama.cpp full-logit scorer and HF Transformers backend."
+description = "Offline Qwen3.5-4B contrast AIGC detection toolkit with dual-signal fine-tuning, CLI, and web UIs."
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",

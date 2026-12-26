@@ -18,6 +18,7 @@ __pycache__/
 node_modules/
 web/dist/
 web_labeler/dist/
+web_webgpu/dist/
 *.tsbuildinfo
 
 # Local compiled binaries and C++ build outputs

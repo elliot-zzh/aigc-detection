@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { DragEvent, ChangeEvent } from "react";
+import type { ChangeEvent, DragEvent } from "react";
 import type {
   BaselineProfile,
   HealthResponse,
@@ -9,9 +9,9 @@ import type {
   StreamErrorEvent,
   StreamProgressEvent,
 } from "../types";
-import { SINGLE_METRIC_KEYS, formatFileSize, metricShortLabel } from "../heat";
+import { filterDisplayMetrics, formatFileSize, metricShortLabel } from "../heat";
 
-const ACCEPTED_EXTENSIONS = [
+const DEFAULT_ACCEPTED_EXTENSIONS = [
   ".pdf",
   ".doc",
   ".docx",
@@ -22,9 +22,16 @@ const ACCEPTED_EXTENSIONS = [
   ".typ",
   ".txt",
 ];
-const ACCEPT_ATTR = ACCEPTED_EXTENSIONS.join(",");
+
+const SERVER_CHUNK_OPTIONS = [256, 320, 512, 768, 1024];
+const SERVER_CONTEXT_OPTIONS = [64, 128, 256, 512];
+const WEBGPU_CHUNK_OPTIONS = [256, 512, 1024, 1536, 2048];
+const WEBGPU_OVERLAP_OPTIONS = [0, 64, 128, 256, 512];
 
 interface UploadPanelProps {
+  modeKind: "server" | "webgpu";
+  acceptedExtensions?: readonly string[];
+  fileNote?: string;
   modelState: HealthResponse["model_state"] | "connecting";
   isAnalyzing: boolean;
   hasResult: boolean;
@@ -53,12 +60,10 @@ interface UploadPanelProps {
   onCancel: () => void;
 }
 
-function isSupportedFile(file: File): boolean {
-  const lower = file.name.toLowerCase();
-  return ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
-}
-
 export function UploadPanel({
+  modeKind,
+  acceptedExtensions = DEFAULT_ACCEPTED_EXTENSIONS,
+  fileNote,
   modelState,
   isAnalyzing,
   hasResult,
@@ -78,25 +83,38 @@ export function UploadPanel({
   onMetricChange,
   onCancel,
 }: UploadPanelProps) {
-  const metricOptions =
-    availableMetrics && availableMetrics.length > 0
-      ? availableMetrics
-      : SINGLE_METRIC_KEYS;
-  const [inputTab, setInputTab] = useState<"file" | "text">("file");
+  const acceptAttr = acceptedExtensions.join(",");
+  const hasContrastMetrics = Boolean(
+    availableMetrics?.some((k) => k.startsWith("delta_")),
+  );
+  const metricOptions = filterDisplayMetrics(availableMetrics, hasContrastMetrics);
+
+  const [inputTab, setInputTab] = useState<"file" | "text">(
+    modeKind === "webgpu" ? "text" : "file",
+  );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [pastedText, setPastedText] = useState("");
   const [mode, setMode] = useState<PreprocessMode>("auto");
-  const [chunkTokens, setChunkTokens] = useState<number>(320);
-  const [contextTokens, setContextTokens] = useState<number>(64);
+  const [chunkTokens, setChunkTokens] = useState<number>(
+    modeKind === "webgpu" ? 2048 : 320,
+  );
+  const [contextTokens, setContextTokens] = useState<number>(
+    modeKind === "webgpu" ? 512 : 64,
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isSupportedFile = (file: File): boolean => {
+    const lower = file.name.toLowerCase();
+    return acceptedExtensions.some((ext) => lower.endsWith(ext));
+  };
 
   const pickFile = (file: File | undefined) => {
     if (!file) return;
     if (!isSupportedFile(file)) {
       setLocalError(
-        `Unsupported file type: "${file.name}". Please choose PDF, DOC, DOCX, Markdown, LaTeX, Typst, or TXT.`,
+        `Unsupported file type: “${file.name}”. Accepted: ${acceptedExtensions.join(", ")}.`,
       );
       return;
     }
@@ -124,8 +142,7 @@ export function UploadPanel({
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    pickFile(file);
+    pickFile(e.dataTransfer.files?.[0]);
   };
 
   const hasInput =
@@ -152,30 +169,52 @@ export function UploadPanel({
       ? `${error.status > 0 ? `HTTP ${error.status}: ` : ""}${error.message}`
       : null;
 
+  const activeProgress =
+    progress && progress.stage === statusStage ? progress : null;
+
   const progressPct =
-    progress && progress.total_chunks > 0
-      ? Math.min(100, Math.round((progress.chunk / progress.total_chunks) * 100))
+    activeProgress && activeProgress.total_chunks > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (activeProgress.chunk / activeProgress.total_chunks) * 100,
+          ),
+        )
       : null;
 
-  const showDeterminate = statusStage === "scoring" && progressPct !== null;
+  const showDeterminate =
+    (statusStage === "scoring" || statusStage === "downloading") &&
+    progressPct !== null &&
+    progressPct > 0;
+
   const statusBadge =
-    statusStage === "scoring" && progress && progress.total_chunks > 0
-      ? `${progress.chunk} / ${progress.total_chunks} chunks (${progressPct}%)`
-      : statusStage === "preprocessing"
-        ? "Preprocessing…"
-        : statusStage === "scoring"
-          ? "Scoring…"
-          : statusStage === "analyzing"
-            ? "Finalizing…"
-            : "Preparing…";
+    statusStage === "downloading" &&
+    activeProgress &&
+    activeProgress.total_chunks > 0
+      ? `${progressPct}%`
+      : statusStage === "scoring" &&
+          activeProgress &&
+          activeProgress.total_chunks > 0
+        ? `${activeProgress.chunk} / ${activeProgress.total_chunks} chunks (${progressPct}%)`
+        : statusStage === "preprocessing"
+          ? "Preprocessing…"
+          : statusStage === "downloading"
+            ? "Downloading…"
+            : statusStage === "loading"
+              ? "Initializing…"
+              : statusStage === "scoring"
+                ? "Scoring…"
+                : statusStage === "analyzing"
+                  ? "Finalizing…"
+                  : "Preparing…";
 
   if (hasResult && isCollapsed && !isAnalyzing) {
     return (
-      <section className="upload-collapsed card" aria-label="Document input">
+      <section className="upload-collapsed" aria-label="Document input">
         <div className="upload-collapsed__info">
           <span className="upload-collapsed__dot" aria-hidden="true" />
           <span className="upload-collapsed__label">
-            Showing report for{" "}
+            Report:{" "}
             <strong className="upload-collapsed__name">
               {lastFilename || "document"}
             </strong>
@@ -183,30 +222,17 @@ export function UploadPanel({
         </div>
         <button
           type="button"
-          className="btn btn--secondary"
+          className="btn btn--secondary btn--sm"
           onClick={onToggleCollapse}
         >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          New Document / Re-analyze
+          New Document
         </button>
       </section>
     );
   }
 
   return (
-    <section className="upload-panel card" aria-label="Upload or paste document">
+    <section className="upload-panel" aria-label="Upload or paste document">
       <div className="upload-panel__head">
         <div className="segmented" role="tablist" aria-label="Input method">
           <button
@@ -243,17 +269,17 @@ export function UploadPanel({
             className="btn btn--ghost btn--sm"
             onClick={onToggleCollapse}
           >
-            Hide Panel
+            Collapse
           </button>
         )}
       </div>
 
       {displayedError && (
-        <div className="alert alert--error" role="alert">
+        <div className="alert alert--error" role="alert" aria-live="polite">
           <div className="alert__body">
             <svg
-              width="16"
-              height="16"
+              width="14"
+              height="14"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -294,6 +320,7 @@ export function UploadPanel({
             }}
             role="button"
             tabIndex={0}
+            aria-label="Select a document file to analyze"
             onKeyDown={(e) => {
               if (isAnalyzing) return;
               if (e.key === "Enter" || e.key === " ") {
@@ -305,37 +332,34 @@ export function UploadPanel({
             <input
               ref={fileInputRef}
               type="file"
-              accept={ACCEPT_ATTR}
+              accept={acceptAttr}
               className="sr-only"
               onChange={handleFileChange}
               disabled={isAnalyzing}
             />
 
             {selectedFile ? (
-              <div
-                className="file-chip"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="file-chip__icon" aria-hidden="true">
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <polyline points="14 2 14 8 20 8" />
-                  </svg>
-                </div>
-                <div className="file-chip__meta">
-                  <div className="file-chip__name">{selectedFile.name}</div>
-                  <div className="file-chip__size">
+              <div className="file-row" onClick={(e) => e.stopPropagation()}>
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="file-row__icon"
+                >
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+                <div className="file-row__meta">
+                  <span className="file-row__name">{selectedFile.name}</span>
+                  <span className="file-row__size mono">
                     {formatFileSize(selectedFile.size)}
-                  </div>
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -356,39 +380,43 @@ export function UploadPanel({
               </div>
             ) : (
               <div className="dropzone__empty">
-                <div className="dropzone__icon" aria-hidden="true">
-                  <svg
-                    width="22"
-                    height="22"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="17 8 12 3 7 8" />
-                    <line x1="12" y1="3" x2="12" y2="15" />
-                  </svg>
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="dropzone__icon"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                <div className="dropzone__copy">
+                  <span className="dropzone__prompt">
+                    Drop file or <strong>browse</strong>
+                  </span>
+                  <span className="dropzone__exts mono">
+                    {acceptedExtensions.join(" ")}
+                  </span>
                 </div>
-                <p className="dropzone__prompt">
-                  Drop a document here, or <span>click to browse</span>
-                </p>
-                <p className="dropzone__exts">
-                  .pdf · .doc · .docx · .md · .tex · .typ · .txt
-                </p>
               </div>
             )}
           </div>
-          <p className="upload-panel__note">
-            Supports text-based PDF, DOC/DOCX, Markdown, LaTeX, Typst, and TXT.
-            Image-only scanned PDFs (requiring OCR) are excluded.
-          </p>
+          {fileNote && <p className="upload-panel__note">{fileNote}</p>}
         </div>
       ) : (
         <div className="upload-panel__input-area">
+          <label htmlFor="paste-input" className="sr-only">
+            Document text
+          </label>
           <textarea
+            id="paste-input"
+            name="document_text"
             className="paste-area"
             placeholder="Paste Chinese or English academic prose here (Ctrl/Cmd + Enter to analyze)…"
             value={pastedText}
@@ -400,7 +428,7 @@ export function UploadPanel({
               }
             }}
             disabled={isAnalyzing}
-            rows={7}
+            rows={6}
           />
           <div className="paste-area__footer">
             <span className="upload-panel__note">
@@ -432,64 +460,100 @@ export function UploadPanel({
           </select>
         </div>
 
-        <div className="control-group">
-          <label htmlFor="baseline-profile" className="control-label">
-            Baseline
-          </label>
-          <select
-            id="baseline-profile"
-            className="control-select"
-            value={baseline}
-            onChange={(e) => onBaselineChange(e.target.value as BaselineProfile)}
-            disabled={isAnalyzing}
-          >
-            <option value="general">General</option>
-            <option value="paper">Paper</option>
-          </select>
-        </div>
+        {modeKind === "server" && (
+          <>
+            <div className="control-group">
+              <label htmlFor="baseline-profile" className="control-label">
+                Baseline
+              </label>
+              <select
+                id="baseline-profile"
+                className="control-select"
+                value={baseline}
+                onChange={(e) =>
+                  onBaselineChange(e.target.value as BaselineProfile)
+                }
+                disabled={isAnalyzing}
+              >
+                <option value="general">General</option>
+                <option value="paper">Paper</option>
+              </select>
+            </div>
+
+            <div className="control-group">
+              <label htmlFor="metric-choice" className="control-label">
+                Metric
+              </label>
+              <select
+                id="metric-choice"
+                className="control-select"
+                value={metric}
+                onChange={(e) => onMetricChange(e.target.value as MetricChoice)}
+                disabled={isAnalyzing}
+              >
+                <option value="auto">Auto</option>
+                {metricOptions.map((key) => (
+                  <option key={key} value={key}>
+                    {metricShortLabel(key)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
 
         <div className="control-group">
-          <label htmlFor="metric-choice" className="control-label">
-            Metric
+          <label
+            htmlFor="chunk-size"
+            className="control-label"
+            title={
+              modeKind === "webgpu"
+                ? "Max tokens per bidirectional encoder window (up to model max 2048)"
+                : undefined
+            }
+          >
+            Chunk
           </label>
           <select
-            id="metric-choice"
-            className="control-select"
-            value={metric}
-            onChange={(e) => onMetricChange(e.target.value as MetricChoice)}
+            id="chunk-size"
+            className="control-select mono"
+            value={chunkTokens}
+            onChange={(e) => {
+              const nextChunk = Number(e.target.value);
+              setChunkTokens(nextChunk);
+              if (modeKind === "webgpu" && nextChunk <= contextTokens) {
+                const maxOverlap = Math.floor(nextChunk / 2);
+                const clamped =
+                  [...WEBGPU_OVERLAP_OPTIONS]
+                    .reverse()
+                    .find((v) => v <= maxOverlap) ?? 0;
+                setContextTokens(clamped);
+              }
+            }}
             disabled={isAnalyzing}
           >
-            <option value="auto">Auto</option>
-            {metricOptions.map((key) => (
-              <option key={key} value={key}>
-                {metricShortLabel(key)}
+            {(modeKind === "webgpu"
+              ? WEBGPU_CHUNK_OPTIONS
+              : SERVER_CHUNK_OPTIONS
+            ).map((v) => (
+              <option key={v} value={v}>
+                {v} tok
               </option>
             ))}
           </select>
         </div>
 
         <div className="control-group">
-          <label htmlFor="chunk-size" className="control-label">
-            Chunk Tokens
-          </label>
-          <select
-            id="chunk-size"
-            className="control-select mono"
-            value={chunkTokens}
-            onChange={(e) => setChunkTokens(Number(e.target.value))}
-            disabled={isAnalyzing}
+          <label
+            htmlFor="context-prefix"
+            className="control-label"
+            title={
+              modeKind === "webgpu"
+                ? "Shared tokens between adjacent windows; overlapping tokens are scored in both windows and averaged (step = window − overlap)"
+                : undefined
+            }
           >
-            <option value={256}>256</option>
-            <option value={320}>320 (default)</option>
-            <option value={512}>512</option>
-            <option value={768}>768</option>
-            <option value={1024}>1024</option>
-          </select>
-        </div>
-
-        <div className="control-group">
-          <label htmlFor="context-prefix" className="control-label">
-            Context Prefix
+            {modeKind === "webgpu" ? "Overlap" : "Context"}
           </label>
           <select
             id="context-prefix"
@@ -498,10 +562,18 @@ export function UploadPanel({
             onChange={(e) => setContextTokens(Number(e.target.value))}
             disabled={isAnalyzing}
           >
-            <option value={64}>64 (default)</option>
-            <option value={128}>128</option>
-            <option value={256}>256</option>
-            <option value={512}>512</option>
+            {(modeKind === "webgpu"
+              ? WEBGPU_OVERLAP_OPTIONS
+              : SERVER_CONTEXT_OPTIONS
+            ).map((v) => (
+              <option
+                key={v}
+                value={v}
+                disabled={modeKind === "webgpu" && v >= chunkTokens}
+              >
+                {v} tok
+              </option>
+            ))}
           </select>
         </div>
 
@@ -522,9 +594,9 @@ export function UploadPanel({
               onClick={handleSubmit}
               title={
                 modelState === "unavailable"
-                  ? "No local detection model is available"
+                  ? "No detection model is available"
                   : modelState !== "ready"
-                    ? "Waiting for detection model to be ready"
+                    ? "Waiting for detection model"
                     : undefined
               }
             >
@@ -533,10 +605,10 @@ export function UploadPanel({
                 : modelState === "connecting"
                   ? "Connecting…"
                   : modelState === "unavailable"
-                    ? "Not Available"
+                    ? "Unavailable"
                     : modelState === "error"
-                      ? "Model Unavailable"
-                      : "Analyze Document"}
+                      ? "Model Error"
+                      : "Analyze"}
             </button>
           )}
         </div>

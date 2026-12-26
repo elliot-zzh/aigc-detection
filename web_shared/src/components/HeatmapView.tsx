@@ -48,11 +48,7 @@ export function HeatmapView({
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(data.processed_text);
-      setCopied(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Fallback for clipboard restrictions
       const ta = document.createElement("textarea");
       ta.value = data.processed_text;
       ta.style.position = "fixed";
@@ -61,10 +57,10 @@ export function HeatmapView({
       ta.select();
       document.execCommand("copy");
       document.body.removeChild(ta);
-      setCopied(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
     }
+    setCopied(true);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
   };
 
   const handleDownloadJson = () => {
@@ -90,7 +86,7 @@ export function HeatmapView({
     }
     setFlashIndex(index);
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = window.setTimeout(() => setFlashIndex(null), 950);
+    flashTimerRef.current = window.setTimeout(() => setFlashIndex(null), 900);
   };
 
   const renderBreak = (span: HeatmapSpan) => {
@@ -111,21 +107,13 @@ export function HeatmapView({
   };
 
   return (
-    <section className="heatmap-card card" aria-label="Document heatmap">
+    <section className="heatmap-panel" aria-label="Document heatmap">
       <div className="heatmap-toolbar">
-        <div className="heat-legend" aria-label="Heatmap color scale">
-          <div className="heat-legend__labels">
-            <span>Human</span>
-            <span>Borderline</span>
-            <span>AI-like</span>
-          </div>
+        <div className="heat-legend" aria-label="Heatmap risk scale">
+          <span className="heat-legend__label">Low</span>
           <div className="heat-legend__bar" aria-hidden="true" />
-          <div className="heat-legend__ticks mono">
-            <span>0%</span>
-            <span>40%</span>
-            <span>65%</span>
-            <span>100%</span>
-          </div>
+          <span className="heat-legend__label">High</span>
+          <span className="heat-legend__ticks mono">0 / 40 / 65 / 100%</span>
         </div>
 
         <div className="heatmap-toolbar__actions">
@@ -134,16 +122,17 @@ export function HeatmapView({
               type="button"
               className={`segmented__btn ${!filterHighRisk ? "is-active" : ""}`}
               onClick={() => setFilterHighRisk(false)}
+              aria-pressed={!filterHighRisk}
             >
-              All Spans
+              All ({proseSpans.length})
             </button>
             <button
               type="button"
               className={`segmented__btn ${filterHighRisk ? "is-active" : ""}`}
               onClick={() => setFilterHighRisk(true)}
+              aria-pressed={filterHighRisk}
             >
-              High Risk ≥65%
-              <span className="count-pill mono">{highRiskCount}</span>
+              High ≥65% ({highRiskCount})
             </button>
           </div>
 
@@ -152,42 +141,7 @@ export function HeatmapView({
             className="btn btn--secondary btn--sm"
             onClick={handleCopy}
           >
-            {copied ? (
-              <>
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="#1d7a56"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-                Copied
-              </>
-            ) : (
-              <>
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                Copy Processed Text
-              </>
-            )}
+            {copied ? "Copied" : "Copy Text"}
           </button>
 
           <button
@@ -195,33 +149,13 @@ export function HeatmapView({
             className="btn btn--secondary btn--sm"
             onClick={handleDownloadJson}
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            Download JSON
+            Export JSON
           </button>
         </div>
       </div>
 
-      <div className="minimap-wrap">
-        <div className="minimap-head">
-          <span className="minimap-head__title">Document Minimap</span>
-          <span className="minimap-head__hint">
-            Click any segment to jump &amp; pin
-          </span>
-        </div>
+      <div className="minimap-bar">
+        <span className="minimap-bar__label">Minimap</span>
         <div
           className="minimap"
           role="navigation"
@@ -242,8 +176,8 @@ export function HeatmapView({
                   flexGrow: Math.max(span.n_tokens, 1),
                   backgroundColor: getMinimapColor(span.ai_prob),
                 }}
-                title={`Span #${span.index + 1} · AI Prob ${formatPct(span.ai_prob)} · ${span.n_tokens} tok`}
-                aria-label={`Jump to span ${span.index + 1}, AI probability ${formatPct(span.ai_prob)}`}
+                title={`Span #${span.index + 1} · AI Risk ${formatPct(span.ai_prob)} · ${span.n_tokens} tok`}
+                aria-label={`Jump to span ${span.index + 1}, AI risk ${formatPct(span.ai_prob)}`}
                 onMouseEnter={() => onHoverSpan(span.index)}
                 onClick={() => jumpToSpan(span.index)}
               />
@@ -252,66 +186,63 @@ export function HeatmapView({
         </div>
       </div>
 
-      <div
-        className="prose-canvas"
-        onMouseLeave={() => onHoverSpan(null)}
-      >
-        {data.spans.map((span) => {
-          if (span.is_break) {
-            return renderBreak(span);
-          }
+      <div className="prose-canvas" onMouseLeave={() => onHoverSpan(null)}>
+        <div className="prose-canvas__inner">
+          {data.spans.map((span) => {
+            if (span.is_break) {
+              return renderBreak(span);
+            }
 
-          const isLow = span.ai_prob === null || span.ai_prob < 0.4;
-          const isHighRisk = span.ai_prob !== null && span.ai_prob >= 0.65;
-          const isDimmed = filterHighRisk && !isHighRisk;
-          const isPinned = pinnedIndex === span.index;
-          const isHovered = hoveredIndex === span.index;
-          const isFlashing = flashIndex === span.index;
+            const isLow = span.ai_prob === null || span.ai_prob < 0.4;
+            const isHighRisk = span.ai_prob !== null && span.ai_prob >= 0.65;
+            const isDimmed = filterHighRisk && !isHighRisk;
+            const isPinned = pinnedIndex === span.index;
+            const isHovered = hoveredIndex === span.index;
+            const isFlashing = flashIndex === span.index;
 
-          const bgColor = isDimmed ? "transparent" : getCanvasBgColor(span.ai_prob);
+            const style = {
+              "--span-bg": isDimmed ? "transparent" : getCanvasBgColor(span.ai_prob),
+            } as CSSProperties;
 
-          const style = {
-            "--span-bg": bgColor,
-          } as CSSProperties;
-
-          return (
-            <span
-              key={span.index}
-              ref={(el) => {
-                if (el) {
-                  spanRefs.current.set(span.index, el);
-                } else {
-                  spanRefs.current.delete(span.index);
-                }
-              }}
-              role="button"
-              tabIndex={0}
-              aria-pressed={isPinned}
-              className={[
-                "heat-span",
-                isLow ? "heat-span--low" : "",
-                isDimmed ? "is-dimmed" : "",
-                isPinned ? "is-pinned" : "",
-                isHovered ? "is-hovered" : "",
-                isFlashing ? "is-flashing" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              style={style}
-              onMouseEnter={() => onHoverSpan(span.index)}
-              onFocus={() => onHoverSpan(span.index)}
-              onClick={() => onTogglePinSpan(span.index)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onTogglePinSpan(span.index);
-                }
-              }}
-            >
-              {span.text}
-            </span>
-          );
-        })}
+            return (
+              <span
+                key={span.index}
+                ref={(el) => {
+                  if (el) {
+                    spanRefs.current.set(span.index, el);
+                  } else {
+                    spanRefs.current.delete(span.index);
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                aria-pressed={isPinned}
+                className={[
+                  "heat-span",
+                  isLow ? "heat-span--low" : "",
+                  isDimmed ? "is-dimmed" : "",
+                  isPinned ? "is-pinned" : "",
+                  isHovered ? "is-hovered" : "",
+                  isFlashing ? "is-flashing" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                style={style}
+                onMouseEnter={() => onHoverSpan(span.index)}
+                onFocus={() => onHoverSpan(span.index)}
+                onClick={() => onTogglePinSpan(span.index)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onTogglePinSpan(span.index);
+                  }
+                }}
+              >
+                {span.text}
+              </span>
+            );
+          })}
+        </div>
       </div>
     </section>
   );

@@ -11,6 +11,29 @@ import type {
 
 export const SINGLE_METRIC_KEYS: MetricKey[] = ["lrr", "log_rank", "lastde"];
 
+export const CONTRAST_ONLY_METRIC_KEYS: MetricKey[] = [
+  "delta_neg_fdg_norm",
+  "neg_fdg_norm",
+  "delta_lrr",
+  "delta_log_rank",
+  "delta_ll",
+];
+
+export function filterDisplayMetrics(
+  metrics: MetricKey[] | undefined,
+  hasContrast: boolean,
+): MetricKey[] {
+  if (hasContrast) {
+    if (!metrics || metrics.length === 0) {
+      return [...CONTRAST_ONLY_METRIC_KEYS];
+    }
+    const set = new Set(metrics);
+    const filtered = CONTRAST_ONLY_METRIC_KEYS.filter((k) => set.has(k));
+    return filtered.length > 0 ? filtered : [...CONTRAST_ONLY_METRIC_KEYS];
+  }
+  return metrics && metrics.length > 0 ? metrics : SINGLE_METRIC_KEYS;
+}
+
 const HUMAN_KNOT_PROBS: readonly number[] = [
   0.01, 0.05, 0.1, 0.25, 0.5, 0.65, 0.8, 0.85, 0.9, 0.95, 0.975, 0.99, 0.999,
 ];
@@ -274,7 +297,7 @@ export function evaluateMetricBaseline(
       aiStartPct,
       zone: "neutral",
       label: "—",
-      color: "#7b756b",
+      color: "#64748b",
       badgeClass: "badge--neutral",
     };
   }
@@ -303,7 +326,7 @@ export function evaluateMetricBaseline(
         aiStartPct,
         zone,
         label: "Human",
-        color: "#1d7a56",
+        color: "#0f6d4c",
         badgeClass: "badge--human",
       };
     case "ai":
@@ -313,7 +336,7 @@ export function evaluateMetricBaseline(
         aiStartPct,
         zone,
         label: "AI",
-        color: "#b83227",
+        color: "#b42318",
         badgeClass: "badge--ai",
       };
     case "mixed":
@@ -324,7 +347,7 @@ export function evaluateMetricBaseline(
         aiStartPct,
         zone,
         label: "Mixed",
-        color: "#a86414",
+        color: "#9a5204",
         badgeClass: "badge--mixed",
       };
   }
@@ -341,10 +364,10 @@ function clamp01(value: number): number {
 }
 
 /**
- * Returns the smooth background tint color for a prose span in the reading canvas.
- * - < 0.40 (< p80): transparent (hover uses faint cool-green)
- * - 0.40..0.65 (p80..p95): soft amber ramp
- * - >= 0.65 (>= p95, <= 5% FPR): warm coral -> crimson ramp
+ * High-contrast, clinical prose highlight ramp on pure white canvas.
+ * - < 0.40: transparent (clean reading)
+ * - 0.40..0.65: crisp amber tint
+ * - >= 0.65: crimson-coral tint
  */
 export function getCanvasBgColor(prob: number | null): string {
   if (prob === null || Number.isNaN(prob)) return "transparent";
@@ -354,52 +377,52 @@ export function getCanvasBgColor(prob: number | null): string {
   }
   if (p < 0.65) {
     const t = (p - 0.4) / 0.25;
-    const r = Math.round(lerp(245, 240, t));
-    const g = Math.round(lerp(205, 158, t));
-    const b = Math.round(lerp(112, 74, t));
-    const a = lerp(0.14, 0.30, t);
+    const r = Math.round(lerp(253, 245, t));
+    const g = Math.round(lerp(230, 178, t));
+    const b = Math.round(lerp(138, 66, t));
+    const a = lerp(0.32, 0.42, t);
     return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
   }
   const t = (p - 0.65) / 0.35;
-  const r = Math.round(lerp(236, 206, t));
-  const g = Math.round(lerp(122, 58, t));
-  const b = Math.round(lerp(82, 48, t));
-  const a = lerp(0.28, 0.46, t);
+  const r = Math.round(lerp(252, 225, t));
+  const g = Math.round(lerp(165, 76, t));
+  const b = Math.round(lerp(165, 68, t));
+  const a = lerp(0.34, 0.44, t);
   return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
 }
 
 /**
- * Returns a higher-contrast solid/semi-solid fill for the proportional document minimap.
+ * Crisp minimap fill colors matching the cool-neutral forensic palette.
  */
 export function getMinimapColor(prob: number | null): string {
-  if (prob === null || Number.isNaN(prob)) return "#dedbd4";
+  if (prob === null || Number.isNaN(prob)) return "#cbd5e1";
   const p = clamp01(prob);
   if (p < 0.4) {
     const t = p / 0.4;
-    const r = Math.round(lerp(166, 206, t));
-    const g = Math.round(lerp(214, 224, t));
-    const b = Math.round(lerp(190, 198, t));
+    const r = Math.round(lerp(167, 209, t));
+    const g = Math.round(lerp(226, 236, t));
+    const b = Math.round(lerp(202, 219, t));
     return `rgb(${r}, ${g}, ${b})`;
   }
   if (p < 0.65) {
     const t = (p - 0.4) / 0.25;
-    const r = Math.round(lerp(240, 232, t));
-    const g = Math.round(lerp(202, 148, t));
-    const b = Math.round(lerp(106, 68, t));
+    const r = Math.round(lerp(245, 217, t));
+    const g = Math.round(lerp(196, 132, t));
+    const b = Math.round(lerp(82, 34, t));
     return `rgb(${r}, ${g}, ${b})`;
   }
   const t = (p - 0.65) / 0.35;
-  const r = Math.round(lerp(227, 184, t));
-  const g = Math.round(lerp(104, 48, t));
-  const b = Math.round(lerp(74, 42, t));
+  const r = Math.round(lerp(224, 180, t));
+  const g = Math.round(lerp(92, 35, t));
+  const b = Math.round(lerp(82, 24, t));
   return `rgb(${r}, ${g}, ${b})`;
 }
 
 export function getRiskColor(prob: number | null): string {
-  if (prob === null || Number.isNaN(prob)) return "#7b756b";
-  if (prob >= 0.65) return "#b83227";
-  if (prob >= 0.4) return "#a86414";
-  return "#1d7a56";
+  if (prob === null || Number.isNaN(prob)) return "#64748b";
+  if (prob >= 0.65) return "#b42318";
+  if (prob >= 0.4) return "#9a5204";
+  return "#0f6d4c";
 }
 
 export function formatPct(value: number | null | undefined): string {

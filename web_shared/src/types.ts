@@ -79,6 +79,17 @@ export interface CalibrationProfile extends MetricBaseline {
   span_tail_scale?: number | null;
 }
 
+export interface WebGPUSummaryMeta {
+  repo_id: string;
+  device: "webgpu" | "wasm";
+  prompt_enabled: boolean;
+  prompt_prefix: string;
+  doc_logit: number;
+  doc_prob: number;
+  token_mean_prob: number;
+  temperature: number;
+}
+
 export interface SummaryStats {
   lrr: number | null;
   log_rank: number | null;
@@ -94,7 +105,7 @@ export interface SummaryStats {
   primary_metric?: MetricKey;
   default_metric?: MetricKey;
   available_metrics?: MetricKey[];
-  ai_probability: number | null; // 0..1 FPR-anchored risk score
+  ai_probability: number | null; // 0..1 calibrated or classifier risk score
   human_percentile?: number | null; // 0..1 empirical human CDF percentile
   estimated_fpr?: number | null; // 0..1 = 1 - human_percentile
   high_risk_rate: number | null; // 0..1
@@ -108,6 +119,7 @@ export interface SummaryStats {
   model_id?: string;
   baselines?: Partial<Record<MetricKey, MetricBaseline>>;
   calibration_profiles?: Record<BaselineProfile, Partial<Record<MetricKey, CalibrationProfile>>>;
+  webgpu?: WebGPUSummaryMeta;
 }
 
 export interface HeatmapSpan {
@@ -133,6 +145,9 @@ export interface HeatmapSpan {
   delta_neg_fdg_norm_raw?: number | null;
   neg_fdg_norm?: number | null;
   neg_fdg_norm_raw?: number | null;
+  /** Optional direct token-head AI probability (used by WebGPU dual-signal model). */
+  token_prob?: number | null;
+  token_prob_raw?: number | null;
   ai_prob: number | null;
   human_percentile?: number | null;
   level: "low" | "medium" | "high" | "neutral";

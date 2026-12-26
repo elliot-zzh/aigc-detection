@@ -2,7 +2,8 @@
 """Fit FPR-anchored full-document + chunked-span calibration profiles.
 
 Reads `results/full_doc_calibration_eval.json`, `results/qwen_fdg_full_doc_eval.json`,
-`results/qwen_expanded_eval.json`, `results/qwen_batch4_eval.json`, and
+`results/qwen_expanded_eval.json`, `results/qwen_batch4_eval.json`,
+`results/qwen_batch5_eval.json` (optional; skipped if absent), and
 `results/claude_sonnet55_20_eval.json` alongside untouched v2 benchmark JSONs
 (`muse_glimmer_v2_eval.json`, `qwen35_4b_v2_eval.json`,
 `qwen_prompt_template_eval.json`).
@@ -13,11 +14,11 @@ Corpus policy:
       general = union of paper + essay samples (90 v2 human; 6 Std Helium + 90 v2 AI)
   - `qwen3.5-4b` (8 profiles) & `qwen3.5-4b-contrast` (16 profiles) (FULL corpus):
       paper   = 56 CNKI human full docs (16 b1 + 40 b2);
-                ALL 78 full AI papers (17 Std Helium b1/b3 + 20 Batch4 Helium +
-                21 Hum Helium b2/b3 + 10 Std Claude 5.5 + 10 Hum Claude 5.5)
+                ALL 98 full AI papers (17 Std Helium b1/b3 + 20 Batch4 Helium +
+                20 Batch5 Helium + 21 Hum Helium b2/b3 + 10 Std Claude 5.5 + 10 Hum Claude 5.5)
                 + v2 AI paper passages (40 contrast / 90 single-model)
       general = union of paper + essay samples (v2 human essays: 40 contrast / 90 single;
-                12 Std Helium AI essays + 6 Hum Helium AI essays
+                12 Std Helium AI essays + 6 Hum Helium AI essays + 10 Batch5 Helium AI essays
                 + v2 AI essays: 40 contrast / 90 single)
       spans   = all 56 CNKI docs' chunked span samples (12,086 aligned spans)
 
@@ -121,6 +122,13 @@ def _load_json(name: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _load_json_optional(name: str) -> Optional[dict[str, Any]]:
+    path = RESULTS / name
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _finite_vals(rows: list[dict[str, Any]], key: str) -> list[float]:
     out: list[float] = []
     for r in rows:
@@ -161,7 +169,13 @@ def _collect_single(
         hu.extend(_finite_vals(full_docs["cnki_human"], fkey))
         ai.extend(_finite_vals(full_docs["helium_paper"], fkey))
         if include_full_corpus_ai:
-            for g in ("batch4_paper", "humanized_paper", "claude_std_paper", "claude_hum_paper"):
+            for g in (
+                "batch4_paper",
+                "batch5_paper",
+                "humanized_paper",
+                "claude_std_paper",
+                "claude_hum_paper",
+            ):
                 ai.extend(_finite_vals(full_docs.get(g, []), fkey))
         for r in v2["samples"]:
             if r["meta"]["genre"] == "paper" and r["meta"]["label"] == 1:
@@ -176,6 +190,7 @@ def _collect_single(
         ai.extend(_finite_vals(full_docs["helium_essay"], fkey))
         if include_full_corpus_ai:
             ai.extend(_finite_vals(full_docs.get("humanized_essay", []), fkey))
+            ai.extend(_finite_vals(full_docs.get("batch5_essay", []), fkey))
         for r in v2["samples"]:
             if r["meta"]["genre"] == "essay":
                 if is_fdg_norm:
@@ -226,7 +241,13 @@ def _collect_contrast(
         hu.extend(_finite_vals(qwen_full["cnki_human"], metric))
         ai.extend(_finite_vals(qwen_full["helium_paper"], metric))
         if include_full_corpus_ai:
-            for g in ("batch4_paper", "humanized_paper", "claude_std_paper", "claude_hum_paper"):
+            for g in (
+                "batch4_paper",
+                "batch5_paper",
+                "humanized_paper",
+                "claude_std_paper",
+                "claude_hum_paper",
+            ):
                 ai.extend(_finite_vals(qwen_full.get(g, []), metric))
         for r in c2_rows:
             if r["source"] == "v2_ai_paper":
@@ -238,6 +259,7 @@ def _collect_contrast(
         ai.extend(_finite_vals(qwen_full["helium_essay"], metric))
         if include_full_corpus_ai:
             ai.extend(_finite_vals(qwen_full.get("humanized_essay", []), metric))
+            ai.extend(_finite_vals(qwen_full.get("batch5_essay", []), metric))
         for r in c2_rows:
             src = r["source"]
             val = _c2_val(r)
@@ -463,6 +485,7 @@ def _merge_qwen_groups_full(
     expanded: dict[str, list[dict[str, Any]]],
     batch4: dict[str, Any],
     claude20: dict[str, Any],
+    batch5: Optional[dict[str, Any]] = None,
     *,
     compute_delta_fdg: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
@@ -474,6 +497,11 @@ def _merge_qwen_groups_full(
     merged["humanized_essay"] = _with_delta_neg_fdg_norm(hum_es) if compute_delta_fdg else hum_es
     b4_rows = list(batch4.get("docs", []))
     merged["batch4_paper"] = _with_delta_neg_fdg_norm(b4_rows) if compute_delta_fdg else b4_rows
+    b5_docs = list(batch5.get("docs", [])) if batch5 else []
+    b5_paper = [r for r in b5_docs if r.get("genre") == "paper"]
+    b5_essay = [r for r in b5_docs if r.get("genre") == "essay"]
+    merged["batch5_paper"] = _with_delta_neg_fdg_norm(b5_paper) if compute_delta_fdg else b5_paper
+    merged["batch5_essay"] = _with_delta_neg_fdg_norm(b5_essay) if compute_delta_fdg else b5_essay
     merged["claude_std_paper"] = _claude_paper_rows(claude20, humanized=False)
     merged["claude_hum_paper"] = _claude_paper_rows(claude20, humanized=True)
     return merged
@@ -509,7 +537,14 @@ def _build_delta_neg_fdg_span_bucket(
 
 def _all_full_ai_vals(group_dict: dict[str, list[dict[str, Any]]], key: str) -> list[float]:
     out: list[float] = []
-    for g in ("helium_paper", "batch4_paper", "humanized_paper", "claude_std_paper", "claude_hum_paper"):
+    for g in (
+        "helium_paper",
+        "batch4_paper",
+        "batch5_paper",
+        "humanized_paper",
+        "claude_std_paper",
+        "claude_hum_paper",
+    ):
         out.extend(_finite_vals(group_dict.get(g, []), key))
     return out
 
@@ -535,6 +570,7 @@ def build_table() -> tuple[
     dict[str, Any],
     dict[str, Any],
     dict[str, Any],
+    Optional[dict[str, Any]],
     dict[str, int],
     dict[str, float],
 ]:
@@ -545,6 +581,7 @@ def build_table() -> tuple[
     qfdg = _load_json("qwen_fdg_full_doc_eval.json")
     qexp = _load_json("qwen_expanded_eval.json")
     q_b4 = _load_json("qwen_batch4_eval.json")
+    q_b5 = _load_json_optional("qwen_batch5_eval.json")
     cl20 = _load_json("claude_sonnet55_20_eval.json")
 
     c2_rows = qpt["per_sample"]["C2_chat_genre"]
@@ -555,8 +592,12 @@ def build_table() -> tuple[
         if fdg is not None and math.isfinite(float(fdg)):
             b0_fdg_map[r["id"]] = float(fdg)
 
-    qwen_full = _merge_qwen_groups_full(full["qwen"], qexp["qwen"], q_b4, cl20, compute_delta_fdg=False)
-    qwen_fdg_full = _merge_qwen_groups_full(qfdg["qwen"], qexp["qwen"], q_b4, cl20, compute_delta_fdg=True)
+    qwen_full = _merge_qwen_groups_full(
+        full["qwen"], qexp["qwen"], q_b4, cl20, q_b5, compute_delta_fdg=False
+    )
+    qwen_fdg_full = _merge_qwen_groups_full(
+        qfdg["qwen"], qexp["qwen"], q_b4, cl20, q_b5, compute_delta_fdg=True
+    )
     muse_full = full["muse"]
     span_samples = full["cnki_span_samples"]
     fdg_span_samples = qfdg["cnki_span_samples"]
@@ -686,7 +727,7 @@ def build_table() -> tuple[
                 matched_full_ai=_all_full_ai_vals(src_full, m) if is_paper else None,
             )
 
-    return table, qpt, full, qfdg, qexp, q_b4, cl20, v2_nscored_map, b0_fdg_map
+    return table, qpt, full, qfdg, qexp, q_b4, cl20, q_b5, v2_nscored_map, b0_fdg_map
 
 
 def print_python_table(table: dict[str, dict[str, dict[str, dict[str, Any]]]]) -> None:
@@ -785,6 +826,7 @@ def verify_table(
     qexp: dict[str, Any],
     q_b4: dict[str, Any],
     cl20: dict[str, Any],
+    q_b5: Optional[dict[str, Any]] = None,
 ) -> None:
     # 1. All 30 profiles summary
     total_profiles = sum(
@@ -831,10 +873,14 @@ def verify_table(
                     f"{str(p['weak']):>5s} {has_sk:>5s} {str(p['stabilized']):>5s} {full_ovr:>7s}"
                 )
 
-    # 2. Pure full-doc validation: Qwen (56 CNKI vs ALL 78 AI papers), Muse (16 CNKI vs 12 Std Helium)
+    # 2. Pure full-doc validation: Qwen (56 CNKI vs ALL full AI papers), Muse (16 CNKI vs 12 Std Helium)
     print("\n=== Pure Full-Doc Validation (paper baseline, 320+64) ===")
-    qwen_merged = _merge_qwen_groups_full(full["qwen"], qexp["qwen"], q_b4, cl20, compute_delta_fdg=False)
-    qwen_fdg_merged = _merge_qwen_groups_full(qfdg["qwen"], qexp["qwen"], q_b4, cl20, compute_delta_fdg=True)
+    qwen_merged = _merge_qwen_groups_full(
+        full["qwen"], qexp["qwen"], q_b4, cl20, q_b5, compute_delta_fdg=False
+    )
+    qwen_fdg_merged = _merge_qwen_groups_full(
+        qfdg["qwen"], qexp["qwen"], q_b4, cl20, q_b5, compute_delta_fdg=True
+    )
     cnki_offset = len(full["qwen"]["cnki_human"])  # 16
     span_samples = full["cnki_span_samples"]
     fdg_span_samples = qfdg["cnki_span_samples"]
@@ -942,11 +988,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    table, qpt, full, qfdg, qexp, q_b4, cl20, _v2_nscored, _b0_fdg = build_table()
+    table, qpt, full, qfdg, qexp, q_b4, cl20, q_b5, _v2_nscored, _b0_fdg = build_table()
     if args.print_table:
         print_python_table(table)
     if args.verify or not args.print_table:
-        verify_table(table, qpt, full, qfdg, qexp, q_b4, cl20)
+        verify_table(table, qpt, full, qfdg, qexp, q_b4, cl20, q_b5)
 
 
 if __name__ == "__main__":

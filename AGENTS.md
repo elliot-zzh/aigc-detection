@@ -27,14 +27,19 @@
   - `web/server.py`: FastAPI detector backend (default port `18420`, SSE streaming at `/api/analyze/stream`).
   - `labeler/`: Lightweight FastAPI human-labeling backend (no ML models, default port `18421`) and lossless segmenter.
   - `cli.py`: CLI subcommands `score`, `eval`, `preprocess`, `models`, `detect`.
-- **`web/`** — React + Vite + TypeScript detector UI (default port `5173`, proxies backend `18420`).
+- **`web/`** — React + Vite + TypeScript local server detector UI (default port `5173`, proxies backend `18420`). Restricted to `qwen3.5-4b-contrast` and its contrast metrics (`delta_neg_fdg_norm`, `neg_fdg_norm`, `delta_lrr`, `delta_log_rank`, `delta_ll`); backend `muse-glimmer` remains frozen per standing rules.
+- **`web_shared/`** — Shared React components, heatmapping, and adapter interfaces imported by `web/` and `web_webgpu/`.
+- **`web_webgpu/`** — Standalone browser WebGPU/WASM ONNX detector UI (no backend required; Web Worker inference, OPFS caching with Cache API fallback, HF URL/mirror support, client-side PDF/DOCX/MD/TEX/TYP/TXT extraction without OCR, chunk/overlap defaults `2048`/`512`, Netlify config in `web_webgpu/netlify.toml`).
 - **`web_labeler/`** — React + Vite + TypeScript human-labeling UI (default port `5174`, proxies backend `18421`).
+- **`finetune/`** — Self-contained `<1B` & LLM2Vec dual-signal fine-tuning and single-pass ONNX export subproject (`finetune/README.md`).
 - **`cpp/`** — Frozen C++ `llama.cpp` full-logit scorer sources (local build output `cpp/build/` and binary `bin/logit_scorer` are gitignored).
+- **`LICENSE`** — Official Apache License, Version 2.0.
+- **`README.md`** — Concise root project overview and deployment guide.
 - **`scripts/`** — Active utility scripts only:
   - `download_qwen35_4b.sh`: Downloads Qwen3.5-4B models (uses `HF_BIN` / `hf` from `PATH`, writes logs to `LOG_DIR` or `./logs`).
   - `fit_calibration.py`: Refits and verifies `CALIBRATION_TABLE` from local `results/*.json` baselines.
   - One-off historical benchmark/ablation scripts live under gitignored `results/scripts/`.
-- **`tests/`** — Offline pytest suite (`test_engine_and_cli.py`, `test_labeler.py`, `test_metrics.py`, `test_preprocess.py`, `test_web_backend.py`).
+- **`tests/`** — Offline pytest suite (`test_engine_and_cli.py`, `test_finetune_smoke.py`, `test_labeler.py`, `test_metrics.py`, `test_preprocess.py`, `test_web_backend.py`).
 
 ## Common Commands
 
@@ -46,6 +51,7 @@
   - `.venv/bin/aigc-detect detect --file path/to/doc.pdf --baseline paper --metric auto --json`
 - **Build frontends** (offline):
   - `pnpm --dir web build`
+  - `pnpm --dir web_webgpu build`
   - `pnpm --dir web_labeler build`
 
 ## Testing
