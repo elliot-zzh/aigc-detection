@@ -10,6 +10,7 @@ import {
   levelMeta,
   shortModelName,
 } from "../heat";
+import { EN_MESSAGES, type DetectorMessages, type Locale } from "../i18n";
 
 interface SpanInspectorProps {
   activeSpan: HeatmapSpan | null;
@@ -22,6 +23,8 @@ interface SpanInspectorProps {
   modelName?: string;
   isWebGPU?: boolean;
   onUnpin: () => void;
+  messages?: DetectorMessages;
+  locale?: Locale;
 }
 
 function formatRefCutoff(value: number, signed = false): string {
@@ -68,7 +71,11 @@ export function SpanInspector({
   modelName,
   isWebGPU = false,
   onUnpin,
+  messages = EN_MESSAGES,
+  locale = "en",
 }: SpanInspectorProps) {
+  const ins = messages.inspector;
+  const intlLocale = locale === "zh" ? "zh-CN" : "en-US";
   const activeBaselines: Partial<Record<MetricKey, MetricBaseline>> =
     baselines ?? DEFAULT_BASELINES;
   const lrrBaseline = activeBaselines.lrr ?? DEFAULT_BASELINES.lrr;
@@ -85,20 +92,24 @@ export function SpanInspector({
   const primaryBaseline = activeBaselines[primaryMetric as MetricKey];
 
   return (
-    <aside className="inspector" aria-label="Span inspector">
+    <aside className="inspector" aria-label={ins.sectionLabel}>
       <div className="inspector__head">
-        <h2 className="inspector__title">Inspector</h2>
+        <h2 className="inspector__title">{ins.title}</h2>
         {activeSpan && (
           <div className="inspector__status">
             {isPinnedActive ? (
               <>
-                <span className="pin-tag">Pinned #{activeSpan.index + 1}</span>
+                <span className="pin-tag">
+                  {ins.pinnedTag(activeSpan.index + 1)}
+                </span>
                 <button type="button" className="btn-link" onClick={onUnpin}>
-                  Clear
+                  {ins.clearPin}
                 </button>
               </>
             ) : (
-              <span className="hover-tag">Hover #{activeSpan.index + 1}</span>
+              <span className="hover-tag">
+                {ins.hoverTag(activeSpan.index + 1)}
+              </span>
             )}
           </div>
         )}
@@ -106,16 +117,14 @@ export function SpanInspector({
 
       {!activeSpan ? (
         <div className="inspector__empty">
-          <p className="inspector__empty-text">
-            Hover a sentence or minimap block to inspect scores. Click to pin.
-          </p>
+          <p className="inspector__empty-text">{ins.emptyHint}</p>
           <div className="inspector__kv-grid">
             <div className="inspector__kv">
-              <span>Prose Spans</span>
+              <span>{ins.proseSpans}</span>
               <strong className="mono">{totalProseSpans}</strong>
             </div>
             <div className="inspector__kv">
-              <span>High Risk ≥65%</span>
+              <span>{ins.highRiskCount}</span>
               <strong
                 className="mono"
                 style={{ color: highRiskCount > 0 ? "#b42318" : "#0f6d4c" }}
@@ -129,14 +138,14 @@ export function SpanInspector({
         <div className="inspector__body">
           {!isPinnedActive && pinnedSpan && (
             <div className="inspector__pinned-hint mono">
-              Previewing #{activeSpan.index + 1} (pinned #{pinnedSpan.index + 1})
+              {ins.previewingHint(activeSpan.index + 1, pinnedSpan.index + 1)}
             </div>
           )}
 
           <div className="inspector__prob-block">
             <div className="inspector__prob-top">
               <div>
-                <div className="inspector__label">Span AI Risk</div>
+                <div className="inspector__label">{ins.spanAiRisk}</div>
                 <div
                   className="inspector__prob-val mono"
                   style={{ color: getRiskColor(activeSpan.ai_prob) }}
@@ -151,7 +160,7 @@ export function SpanInspector({
                 </div>
               </div>
               <span className={`badge ${levelMeta(activeSpan.level).className}`}>
-                {levelMeta(activeSpan.level).label}
+                {messages.level[activeSpan.level]}
               </span>
             </div>
             <div className="meter-track" aria-hidden="true">
@@ -171,14 +180,14 @@ export function SpanInspector({
           {isWebGPU ? (
             <div className="inspector__table">
               <div className="inspector__table-head">
-                <span>Signal</span>
-                <span>Smoothed</span>
-                <span>Raw</span>
+                <span>{ins.signalHeader}</span>
+                <span>{ins.smoothedHeader}</span>
+                <span>{ins.rawHeader}</span>
               </div>
               <div className="inspector__table-row">
                 <span className="inspector__metric-name">
-                  Token Head Prob
-                  <small>Direct ONNX token_logits sigmoid</small>
+                  {ins.tokenHeadProb}
+                  <small>{ins.tokenHeadSubtitle}</small>
                 </span>
                 <span
                   className="mono inspector__num"
@@ -194,9 +203,9 @@ export function SpanInspector({
           ) : (
             <div className="inspector__table">
               <div className="inspector__table-head">
-                <span>Metric</span>
-                <span>Smooth</span>
-                <span>Raw</span>
+                <span>{ins.metricHeader}</span>
+                <span>{ins.smoothShortHeader}</span>
+                <span>{ins.rawHeader}</span>
               </div>
 
               {hasContrast && activeBaselines.delta_neg_fdg_norm && (
@@ -404,19 +413,20 @@ export function SpanInspector({
 
           <div className="inspector__meta-grid">
             <div className="inspector__meta-box">
-              <span className="inspector__label">Tokens</span>
+              <span className="inspector__label">{ins.tokensLabel}</span>
               <span className="mono inspector__meta-val">
-                {formatInt(activeSpan.n_tokens)}
+                {formatInt(activeSpan.n_tokens, intlLocale)}
               </span>
             </div>
             <div className="inspector__meta-box">
-              <span className="inspector__label">Range</span>
+              <span className="inspector__label">{ins.rangeLabel}</span>
               <span className="mono inspector__meta-val">
-                {formatInt(activeSpan.start)}–{formatInt(activeSpan.end)}
+                {formatInt(activeSpan.start, intlLocale)}–
+                {formatInt(activeSpan.end, intlLocale)}
               </span>
             </div>
             <div className="inspector__meta-box">
-              <span className="inspector__label">Span</span>
+              <span className="inspector__label">{ins.spanLabel}</span>
               <span className="mono inspector__meta-val">
                 #{activeSpan.index + 1}
               </span>
@@ -424,7 +434,7 @@ export function SpanInspector({
           </div>
 
           <div className="inspector__excerpt-wrap">
-            <div className="inspector__label">Excerpt</div>
+            <div className="inspector__label">{ins.excerptLabel}</div>
             <blockquote className="inspector__excerpt">
               {excerpt(activeSpan.text)}
             </blockquote>
@@ -434,12 +444,13 @@ export function SpanInspector({
 
       <p className="inspector__footnote">
         {isWebGPU
-          ? `${displayModel} runs entirely in-browser via ONNX Runtime Web. Dual outputs expose document probability and sentence-aggregated token probabilities.`
-          : `${displayModel} ${metricLabel(primaryMetric)} drives FPR-calibrated risk (<40% = <p80, 40–65% = p80–p95, ≥65% = ≤5% FPR). Asterisk (*) marks active primary metric.`}
+          ? ins.webgpuFootnote(displayModel)
+          : ins.serverFootnote(displayModel, metricLabel(primaryMetric))}
         {primaryBaseline?.weak && (
           <>
             {" "}
-            <strong>Low separation</strong> on benchmark data.
+            <strong>{ins.lowSeparationBold}</strong>
+            {ins.lowSeparationTail}
           </>
         )}
       </p>

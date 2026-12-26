@@ -1,11 +1,22 @@
 import { GlobalWorkerOptions, OPS, getDocument } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { formatPdfError, type Locale, type PdfErrorCode } from "./i18n";
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export interface PdfExtractResult {
   text: string;
   pages: number;
+}
+
+class PdfExtractError extends Error {
+  readonly status: number;
+
+  constructor(code: PdfErrorCode, filename: string, locale: Locale, status: number, detail?: string) {
+    super(formatPdfError(code, filename, locale, detail));
+    this.name = "PdfExtractError";
+    this.status = status;
+  }
 }
 
 type PdfDocument = Awaited<ReturnType<typeof getDocument>["promise"]>;
@@ -48,23 +59,15 @@ function hasPdfMagicHeader(bytes: Uint8Array): boolean {
 }
 
 function isFriendlyError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return (
-    err.message.includes("OCR is excluded") ||
-    err.message.includes("password-protected") ||
-    err.message.includes("corrupt") ||
-    err.message.includes("empty")
-  );
+  return err instanceof PdfExtractError;
 }
 
-function describePdfError(filename: string, err: unknown): Error {
+function describePdfError(filename: string, err: unknown, locale: Locale): PdfExtractError {
   const name = err instanceof Error ? err.name : "";
   const msg = err instanceof Error ? err.message : String(err);
 
   if (name === "PasswordException" || /password|encrypt/i.test(msg)) {
-    return new Error(
-      `Could not read "${filename}": password-protected or encrypted PDF files are not supported in browser mode. Please remove the password and try again.`,
-    );
+    return new PdfExtractError("password", filename, locale, 400);
   }
   if (
     name === "InvalidPDFException" ||
@@ -72,11 +75,9 @@ function describePdfError(filename: string, err: unknown): Error {
     name === "MissingPDFException" ||
     /invalid pdf|format error|corrupt|missing pdf|xref/i.test(msg)
   ) {
-    return new Error(
-      `Could not read "${filename}": the file appears to be a corrupt or invalid PDF.`,
-    );
+    return new PdfExtractError("corrupt", filename, locale, 400);
   }
-  return new Error(`Could not read "${filename}": failed to parse PDF file (${msg}).`);
+  return new PdfExtractError("parse_failed", filename, locale, 400, msg);
 }
 
 function joinRuns(
@@ -198,16 +199,15 @@ async function countImagePaintOps(page: PdfPage): Promise<number> {
 export async function extractPdfFromArrayBuffer(
   buf: ArrayBuffer,
   filename = "document.pdf",
+  locale: Locale = "en",
 ): Promise<PdfExtractResult> {
   if (buf.byteLength === 0) {
-    throw new Error(`Could not read "${filename}": the file is empty.`);
+    throw new PdfExtractError("empty", filename, locale, 400);
   }
 
   const bytes = new Uint8Array(buf);
   if (!hasPdfMagicHeader(bytes)) {
-    throw new Error(
-      `Could not read "${filename}": the file is not a valid PDF (missing %PDF- header) and may be corrupt.`,
-    );
+    throw new PdfExtractError("invalid_header", filename, locale, 400);
   }
 
   const loadingTask = getDocument({
@@ -254,21 +254,17 @@ export async function extractPdfFromArrayBuffer(
       }
 
       if (imageOps > 0) {
-        throw new Error(
-          `Could not read "${filename}": this PDF appears to be scanned/image-only (no extractable text layer). OCR is excluded; please upload a text-based PDF or another format.`,
-        );
+        throw new PdfExtractError("scanned_ocr", filename, locale, 422);
       }
       if (nonWsChars < 30) {
-        throw new Error(
-          `Could not read "${filename}": no extractable text found in this PDF (it may be empty or scanned/image-only). OCR is excluded; please upload a text-based PDF or another format.`,
-        );
+        throw new PdfExtractError("no_text", filename, locale, 422);
       }
     }
 
     return { text, pages: numPages };
   } catch (err) {
     if (isFriendlyError(err)) throw err;
-    throw describePdfError(filename, err);
+    throw describePdfError(filename, err, locale);
   } finally {
     if (doc) {
       try {
@@ -285,7 +281,10 @@ export async function extractPdfFromArrayBuffer(
   }
 }
 
-export async function extractPdfText(file: File): Promise<PdfExtractResult> {
+export async function extractPdfText(
+  file: File,
+  locale: Locale = "en",
+): Promise<PdfExtractResult> {
   const buf = await file.arrayBuffer();
-  return extractPdfFromArrayBuffer(buf, file.name);
+  return extractPdfFromArrayBuffer(buf, file.name, locale);
 }

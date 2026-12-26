@@ -1,4 +1,12 @@
 import mammoth from "mammoth";
+import { formatDocxError, type DocxErrorCode, type Locale } from "./i18n";
+
+class DocxExtractError extends Error {
+  constructor(code: DocxErrorCode, filename: string, locale: Locale, detail?: string) {
+    super(formatDocxError(code, filename, locale, detail));
+    this.name = "DocxExtractError";
+  }
+}
 
 const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0] as const;
 const ZIP_LOCAL_FILE_MAGIC = [0x50, 0x4b, 0x03, 0x04] as const; // PK\x03\x04
@@ -36,13 +44,7 @@ function containsBytes(haystack: Uint8Array, needle: readonly number[]): boolean
 }
 
 function isFriendlyError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return (
-    err.message.includes("not supported in browser mode") ||
-    err.message.includes("password-protected") ||
-    err.message.includes("corrupt") ||
-    err.message.includes("empty")
-  );
+  return err instanceof DocxExtractError;
 }
 
 function normalizeDocxText(raw: string): string {
@@ -54,51 +56,40 @@ function normalizeDocxText(raw: string): string {
     .join("\n\n");
 }
 
-function describeExtractionError(filename: string, err: unknown): Error {
+function describeExtractionError(filename: string, err: unknown, locale: Locale): DocxExtractError {
   const msg = err instanceof Error ? err.message : String(err);
   if (/encrypt|password|cipher|drm/i.test(msg)) {
-    return new Error(
-      `Could not read "${filename}": password-protected or encrypted .docx files are not supported in browser mode. Please remove the password and try again.`,
-    );
+    return new DocxExtractError("password", filename, locale);
   }
   if (/corrupt|central directory|end of central|zip|invalid|malformed|document\.xml|main document part|are you sure this is a valid/i.test(msg)) {
-    return new Error(
-      `Could not read "${filename}": the file appears to be a corrupt or invalid .docx archive.`,
-    );
+    return new DocxExtractError("corrupt", filename, locale);
   }
-  return new Error(`Could not read "${filename}": failed to parse .docx file (${msg}).`);
+  return new DocxExtractError("parse_failed", filename, locale, msg);
 }
 
 export async function extractDocxFromArrayBuffer(
   buf: ArrayBuffer,
   filename = "document.docx",
+  locale: Locale = "en",
 ): Promise<string> {
   if (buf.byteLength === 0) {
-    throw new Error(
-      `Could not read "${filename}": the file is empty.`,
-    );
+    throw new DocxExtractError("empty", filename, locale);
   }
 
   const bytes = new Uint8Array(buf);
 
   if (matchesPrefix(bytes, OLE2_MAGIC)) {
     if (containsBytes(bytes, ENCRYPTION_INFO_UTF16LE)) {
-      throw new Error(
-        `Could not read "${filename}": password-protected or encrypted .docx files are not supported in browser mode. Please remove the password and try again.`,
-      );
+      throw new DocxExtractError("password", filename, locale);
     }
-    throw new Error(
-      `Could not read "${filename}": legacy binary .doc (OLE2) files are not supported in browser mode. Please re-save it as a .docx file and upload again.`,
-    );
+    throw new DocxExtractError("legacy_doc", filename, locale);
   }
 
   if (
     !matchesPrefix(bytes, ZIP_LOCAL_FILE_MAGIC) &&
     !matchesPrefix(bytes, ZIP_EMPTY_ARCHIVE_MAGIC)
   ) {
-    throw new Error(
-      `Could not read "${filename}": the file is not a valid .docx (ZIP) archive and may be corrupt.`,
-    );
+    throw new DocxExtractError("invalid_zip", filename, locale);
   }
 
   let rawText: string;
@@ -107,20 +98,21 @@ export async function extractDocxFromArrayBuffer(
     rawText = result.value ?? "";
   } catch (err) {
     if (isFriendlyError(err)) throw err;
-    throw describeExtractionError(filename, err);
+    throw describeExtractionError(filename, err, locale);
   }
 
   const normalized = normalizeDocxText(rawText);
   if (!normalized) {
-    throw new Error(
-      `Could not read "${filename}": no extractable text found in the .docx file (it may be empty or contain only images).`,
-    );
+    throw new DocxExtractError("no_text", filename, locale);
   }
 
   return normalized;
 }
 
-export async function extractDocxText(file: File): Promise<string> {
+export async function extractDocxText(
+  file: File,
+  locale: Locale = "en",
+): Promise<string> {
   const buf = await file.arrayBuffer();
-  return extractDocxFromArrayBuffer(buf, file.name);
+  return extractDocxFromArrayBuffer(buf, file.name, locale);
 }

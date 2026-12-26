@@ -448,8 +448,8 @@ export function formatMetric(value: number | null | undefined, digits = 3): stri
   return value.toFixed(digits);
 }
 
-export function formatInt(value: number): string {
-  return value.toLocaleString("en-US");
+export function formatInt(value: number, locale: string = "en-US"): string {
+  return value.toLocaleString(locale);
 }
 
 export function formatFileSize(bytes: number): string {

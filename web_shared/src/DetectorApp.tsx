@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DetectorAdapter } from "./adapter";
 import { formatFileSize, recomputeAnalysis, shortModelName } from "./heat";
+import { EN_MESSAGES, type DetectorMessages, type Locale } from "./i18n";
 import type {
   AnalyzeResponse,
   BaselineProfile,
@@ -17,9 +18,22 @@ import { SpanInspector } from "./components/SpanInspector";
 
 interface DetectorAppProps {
   adapter: DetectorAdapter;
+  messages?: DetectorMessages;
+  locale?: Locale;
+  onLocaleChange?: (locale: Locale) => void;
 }
 
-export function DetectorApp({ adapter }: DetectorAppProps) {
+export function DetectorApp({
+  adapter,
+  messages = EN_MESSAGES,
+  locale = "en",
+  onLocaleChange,
+}: DetectorAppProps) {
+  const m = messages;
+  const appSubtitle =
+    adapter.mode === "webgpu" && m.webgpu ? m.webgpu.subtitle : adapter.appSubtitle;
+  const fileNote =
+    adapter.mode === "webgpu" && m.webgpu ? m.webgpu.fileNote : adapter.fileNote;
   const [, setConfigTick] = useState(0);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthReachable, setHealthReachable] = useState(true);
@@ -145,6 +159,12 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
   );
 
   useEffect(() => {
+    if (adapter.mode === "webgpu") {
+      void pollHealth();
+    }
+  }, [adapter.mode, locale, pollHealth]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
     };
@@ -185,9 +205,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
       setError(null);
       setIsAnalyzing(true);
       setStatusStage("preprocessing");
-      setStatusMessage(
-        file ? `Preprocessing ${file.name}…` : "Preprocessing document…",
-      );
+      setStatusMessage(m.upload.statusPreprocessing);
       setProgress(null);
 
       await adapter.analyze(
@@ -222,10 +240,10 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
               setStatusStage("scoring");
               setStatusMessage((prev) =>
                 !prev ||
-                /^uploading|^preprocessing|^download|^loading|^initializing/i.test(
+                /^(?:uploading|preprocessing|download|loading|initializing|正在上传|正在预处理|正在下载|正在加载|正在初始化)/i.test(
                   prev,
                 )
-                  ? "Scoring…"
+                  ? m.upload.statusScoring
                   : prev,
               );
             }
@@ -264,7 +282,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
         }
       }
     },
-    [adapter, pollHealth],
+    [adapter, m.upload.statusPreprocessing, m.upload.statusScoring, pollHealth],
   );
 
   const handleCancel = useCallback(() => {
@@ -347,7 +365,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
-        Skip to content
+        {m.skipToContent}
       </a>
 
       <header className="topbar">
@@ -364,7 +382,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
             <h1 className="brand__title" translate="no">
               AIGC Detect
             </h1>
-            <span className="brand__mode">{adapter.appSubtitle}</span>
+            <span className="brand__mode">{appSubtitle}</span>
           </div>
 
           <div className="topbar__right">
@@ -375,36 +393,36 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                 <div
                   className="segmented segmented--sm"
                   role="group"
-                  aria-label="Detection model"
+                  aria-label={m.topbar.detectionModelLabel}
                 >
-                  {health.models.map((m) => {
-                    const isActive = health.model_id === m.id;
+                  {health.models.map((modelOpt) => {
+                    const isActive = health.model_id === modelOpt.id;
                     const isDisabled =
-                      !m.available || isAnalyzing || modelState === "loading";
-                    const title = !m.available
-                      ? `Not available: ${m.unavailable_reason || "Not found locally"}`
+                      !modelOpt.available || isAnalyzing || modelState === "loading";
+                    const title = !modelOpt.available
+                      ? m.topbar.modelUnavailable(modelOpt.unavailable_reason || "")
                       : isAnalyzing
-                        ? "Wait for current analysis to finish before switching"
+                        ? m.topbar.waitForAnalysis
                         : modelState === "loading"
-                          ? "Model is currently loading"
-                          : `${m.name} (${m.primary_metric.toUpperCase()} primary)`;
+                          ? m.topbar.modelLoading
+                          : m.topbar.modelPrimaryTooltip(modelOpt.name, modelOpt.primary_metric);
                     return (
                       <button
-                        key={m.id}
+                        key={modelOpt.id}
                         type="button"
                         className={[
                           "segmented__btn",
                           isActive ? "is-active" : "",
-                          !m.available ? "is-unavailable" : "",
+                          !modelOpt.available ? "is-unavailable" : "",
                         ]
                           .filter(Boolean)
                           .join(" ")}
                         disabled={isDisabled}
-                        onClick={() => handleSelectModel(m.id)}
+                        onClick={() => handleSelectModel(modelOpt.id)}
                         title={title}
                         aria-pressed={isActive}
                       >
-                        {m.short_name || shortModelName(m.name)}
+                        {modelOpt.short_name || shortModelName(modelOpt.name)}
                       </button>
                     );
                   })}
@@ -417,7 +435,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                   ? "WebGPU"
                   : webgpu.backendKind === "wasm"
                     ? "WASM SIMD"
-                    : "Detecting…"}
+                    : m.topbar.detecting}
               </span>
             )}
 
@@ -425,18 +443,18 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
               className={`status-indicator status-indicator--${!healthReachable ? "error" : modelState}`}
               title={
                 health?.error ||
-                (health?.model ? `Model: ${health.model}` : undefined)
+                (health?.model ? m.topbar.modelTitle(health.model) : undefined)
               }
               aria-live="polite"
             >
               <span className="status-indicator__dot" aria-hidden="true" />
               {!healthReachable ? (
-                <span>Unreachable</span>
+                <span>{m.topbar.unreachable}</span>
               ) : modelState === "ready" && health && health.model ? (
                 <span>
-                  Ready ·{" "}
+                  {m.topbar.readyPrefix}{" "}
                   <span className="mono">
-                    {health.models.find((m) => m.id === health.model_id)
+                    {health.models.find((opt) => opt.id === health.model_id)
                       ?.short_name || shortModelName(health.model)}
                   </span>
                   {health.device && adapter.mode === "server" ? (
@@ -447,24 +465,51 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                   ) : null}
                 </span>
               ) : modelState === "unavailable" ? (
-                <span>Unavailable</span>
+                <span>{m.topbar.unavailable}</span>
               ) : modelState === "error" ? (
-                <span>Error</span>
+                <span>{m.topbar.error}</span>
               ) : modelState === "loading" ? (
-                <span>Loading…</span>
+                <span>{m.topbar.loading}</span>
               ) : (
-                <span>Connecting…</span>
+                <span>{m.topbar.connecting}</span>
               )}
             </div>
+
+            {onLocaleChange && (
+              <div
+                className="segmented segmented--sm"
+                role="group"
+                aria-label={m.languageToggleLabel}
+              >
+                <button
+                  type="button"
+                  className={`segmented__btn ${locale === "zh" ? "is-active" : ""}`}
+                  onClick={() => onLocaleChange("zh")}
+                  aria-pressed={locale === "zh"}
+                  lang="zh-CN"
+                >
+                  中文
+                </button>
+                <button
+                  type="button"
+                  className={`segmented__btn ${locale === "en" ? "is-active" : ""}`}
+                  onClick={() => onLocaleChange("en")}
+                  aria-pressed={locale === "en"}
+                  lang="en"
+                >
+                  EN
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
         {webgpu && (
-          <div className="repo-bar" role="region" aria-label="WebGPU model configuration">
+          <div className="repo-bar" role="region" aria-label={m.topbar.repoBarLabel}>
             <div className="repo-bar__inner">
               <div className="repo-bar__field">
                 <label htmlFor="hf-model-repo" className="repo-bar__label">
-                  Model URL
+                  {m.topbar.modelUrlLabel}
                 </label>
                 <input
                   id="hf-model-repo"
@@ -479,7 +524,8 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                       handleApplyRepo();
                     }
                   }}
-                  placeholder="https://huggingface.co/org/repo (or mirror URL)…"
+                  placeholder={m.topbar.modelUrlPlaceholder}
+                  title={m.topbar.modelUrlTitle}
                   spellCheck={false}
                   autoComplete="off"
                   disabled={isAnalyzing}
@@ -490,7 +536,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                   onClick={handleApplyRepo}
                   disabled={isAnalyzing || repoDraft.trim() === webgpu.modelRepo}
                 >
-                  Apply
+                  {m.topbar.apply}
                 </button>
                 {webgpu.modelRepo !== webgpu.defaultModelRepo && (
                   <button
@@ -499,7 +545,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                     onClick={handleResetRepo}
                     disabled={isAnalyzing}
                   >
-                    Reset
+                    {m.topbar.reset}
                   </button>
                 )}
               </div>
@@ -508,9 +554,12 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                 <div className="repo-bar__cache-group">
                   <span
                     className="repo-bar__cache mono"
-                    title={`Stored locally via ${webgpu.cacheInfo.backend.toUpperCase()} (${webgpu.cacheInfo.fileCount} files)`}
+                    title={m.topbar.cachedTitle(
+                      webgpu.cacheInfo.backend,
+                      webgpu.cacheInfo.fileCount,
+                    )}
                   >
-                    Cached ({formatFileSize(webgpu.cacheInfo.totalBytes)})
+                    {m.topbar.cachedLabel(formatFileSize(webgpu.cacheInfo.totalBytes))}
                   </span>
                   {webgpu.clearCache && (
                     <button
@@ -519,7 +568,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                       onClick={() => void webgpu.clearCache?.()}
                       disabled={isAnalyzing}
                     >
-                      Clear cache
+                      {m.topbar.clearCache}
                     </button>
                   )}
                 </div>
@@ -535,12 +584,14 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                   onChange={(e) => webgpu.setPromptEnabled(e.target.checked)}
                   disabled={isAnalyzing}
                 />
-                <span>Paper prompt prefix</span>
+                <span>{m.topbar.paperPromptPrefix}</span>
               </label>
 
               {isPlaceholderRepo && (
                 <span className="repo-bar__warn">
-                  Placeholder repo — set <code className="mono">?model=org/repo</code> or edit above after upload
+                  {m.topbar.placeholderRepoWarnPrefix}{" "}
+                  <code className="mono">{m.topbar.placeholderRepoWarnMiddle}</code>{" "}
+                  {m.topbar.placeholderRepoWarnSuffix}
                 </span>
               )}
             </div>
@@ -552,7 +603,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
         {health?.model_state === "error" && health.error && (
           <div className="alert alert--error" role="alert">
             <div className="alert__body">
-              <strong>Model load failed:</strong> {health.error}
+              <strong>{m.alerts.modelLoadFailed}</strong> {health.error}
             </div>
           </div>
         )}
@@ -560,8 +611,8 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
         {health?.model_state === "unavailable" && (
           <div className="alert alert--error" role="alert">
             <div className="alert__body">
-              <strong>No models available:</strong>{" "}
-              {health.error || "No supported local detection models found."}
+              <strong>{m.alerts.noModelsAvailable}</strong>{" "}
+              {health.error || m.alerts.noModelsFallback}
             </div>
           </div>
         )}
@@ -569,12 +620,12 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
         {modelSwitchError && (
           <div className="alert alert--error" role="alert">
             <div className="alert__body">
-              <strong>Model switch failed:</strong> {modelSwitchError}
+              <strong>{m.alerts.modelSwitchFailed}</strong> {modelSwitchError}
             </div>
             <button
               type="button"
               className="alert__close"
-              aria-label="Dismiss error"
+              aria-label={m.alerts.dismissError}
               onClick={() => setModelSwitchError(null)}
             >
               ×
@@ -585,7 +636,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
         <UploadPanel
           modeKind={adapter.mode}
           acceptedExtensions={adapter.acceptedExtensions}
-          fileNote={adapter.fileNote}
+          fileNote={fileNote}
           modelState={healthReachable ? modelState : "connecting"}
           isAnalyzing={isAnalyzing}
           hasResult={result !== null}
@@ -604,6 +655,8 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
           onBaselineChange={setBaseline}
           onMetricChange={setMetricChoice}
           onCancel={handleCancel}
+          messages={m}
+          locale={locale}
         />
 
         {result ? (
@@ -614,6 +667,8 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
               metricChoice={metricChoice}
               onBaselineChange={setBaseline}
               onMetricChange={setMetricChoice}
+              messages={m}
+              locale={locale}
             />
 
             <div className="workspace-grid">
@@ -624,6 +679,7 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                 onHoverSpan={setHoveredIndex}
                 onTogglePinSpan={handleTogglePinSpan}
                 onPinAndFocusSpan={handlePinAndFocusSpan}
+                messages={m}
               />
               <SpanInspector
                 activeSpan={activeSpan}
@@ -636,34 +692,36 @@ export function DetectorApp({ adapter }: DetectorAppProps) {
                 modelName={result.summary.model}
                 isWebGPU={Boolean(result.summary.webgpu)}
                 onUnpin={() => setPinnedIndex(null)}
+                messages={m}
+                locale={locale}
               />
             </div>
           </>
         ) : (
           !isAnalyzing && (
-            <section className="empty-guide" aria-label="Pipeline overview">
+            <section className="empty-guide" aria-label={m.emptyGuide.sectionLabel}>
               <div className="empty-guide__item">
-                <h3>Input</h3>
+                <h3>{m.emptyGuide.inputTitle}</h3>
                 <p>
                   {adapter.mode === "webgpu"
-                    ? "Paste Chinese or English academic text, or drop a text-based PDF, DOCX, Markdown, LaTeX, Typst, or plain text file."
-                    : "Drop a PDF, DOC, DOCX, Markdown, LaTeX, Typst, or TXT file, or paste text directly."}
+                    ? m.emptyGuide.inputWebgpu
+                    : m.emptyGuide.inputServer}
                 </p>
               </div>
               <div className="empty-guide__item">
-                <h3>Preprocess &amp; Score</h3>
+                <h3>{m.emptyGuide.processTitle}</h3>
                 <p>
                   {adapter.mode === "webgpu"
-                    ? "Text normalization runs locally, followed by sliding-window ONNX inference in your browser."
-                    : "Strips references, markup, and boilerplate before running sliding-window local scoring."}
+                    ? m.emptyGuide.processWebgpu
+                    : m.emptyGuide.processServer}
                 </p>
               </div>
               <div className="empty-guide__item">
-                <h3>Inspect</h3>
+                <h3>{m.emptyGuide.inspectTitle}</h3>
                 <p>
                   {adapter.mode === "webgpu"
-                    ? "Review document probability alongside sentence-level token scores on the minimap and canvas."
-                    : "Jump via the minimap and pin sentences to compare smoothed and raw calibration metrics."}
+                    ? m.emptyGuide.inspectWebgpu
+                    : m.emptyGuide.inspectServer}
                 </p>
               </div>
             </section>

@@ -10,6 +10,7 @@ import type {
   StreamProgressEvent,
 } from "../types";
 import { filterDisplayMetrics, formatFileSize, metricShortLabel } from "../heat";
+import { EN_MESSAGES, type DetectorMessages, type Locale } from "../i18n";
 
 const DEFAULT_ACCEPTED_EXTENSIONS = [
   ".pdf",
@@ -58,6 +59,8 @@ interface UploadPanelProps {
   onBaselineChange: (baseline: BaselineProfile) => void;
   onMetricChange: (metric: MetricChoice) => void;
   onCancel: () => void;
+  messages?: DetectorMessages;
+  locale?: Locale;
 }
 
 export function UploadPanel({
@@ -82,7 +85,11 @@ export function UploadPanel({
   onBaselineChange,
   onMetricChange,
   onCancel,
+  messages = EN_MESSAGES,
+  locale = "en",
 }: UploadPanelProps) {
+  const t = messages.upload;
+  const intlLocale = locale === "zh" ? "zh-CN" : "en-US";
   const acceptAttr = acceptedExtensions.join(",");
   const hasContrastMetrics = Boolean(
     availableMetrics?.some((k) => k.startsWith("delta_")),
@@ -114,7 +121,7 @@ export function UploadPanel({
     if (!file) return;
     if (!isSupportedFile(file)) {
       setLocalError(
-        `Unsupported file type: “${file.name}”. Accepted: ${acceptedExtensions.join(", ")}.`,
+        t.unsupportedFile(file.name, acceptedExtensions.join(", ")),
       );
       return;
     }
@@ -195,28 +202,32 @@ export function UploadPanel({
       : statusStage === "scoring" &&
           activeProgress &&
           activeProgress.total_chunks > 0
-        ? `${activeProgress.chunk} / ${activeProgress.total_chunks} chunks (${progressPct}%)`
+        ? t.progressChunks(
+            activeProgress.chunk,
+            activeProgress.total_chunks,
+            progressPct ?? 0,
+          )
         : statusStage === "preprocessing"
-          ? "Preprocessing…"
+          ? t.statusPreprocessing
           : statusStage === "downloading"
-            ? "Downloading…"
+            ? t.statusDownloading
             : statusStage === "loading"
-              ? "Initializing…"
+              ? t.statusInitializing
               : statusStage === "scoring"
-                ? "Scoring…"
+                ? t.statusScoring
                 : statusStage === "analyzing"
-                  ? "Finalizing…"
-                  : "Preparing…";
+                  ? t.statusFinalizing
+                  : t.statusPreparing;
 
   if (hasResult && isCollapsed && !isAnalyzing) {
     return (
-      <section className="upload-collapsed" aria-label="Document input">
+      <section className="upload-collapsed" aria-label={t.documentInputLabel}>
         <div className="upload-collapsed__info">
           <span className="upload-collapsed__dot" aria-hidden="true" />
           <span className="upload-collapsed__label">
-            Report:{" "}
+            {t.reportLabel}{" "}
             <strong className="upload-collapsed__name">
-              {lastFilename || "document"}
+              {lastFilename || t.defaultDocName}
             </strong>
           </span>
         </div>
@@ -225,16 +236,16 @@ export function UploadPanel({
           className="btn btn--secondary btn--sm"
           onClick={onToggleCollapse}
         >
-          New Document
+          {t.newDocument}
         </button>
       </section>
     );
   }
 
   return (
-    <section className="upload-panel" aria-label="Upload or paste document">
+    <section className="upload-panel" aria-label={t.sectionLabel}>
       <div className="upload-panel__head">
-        <div className="segmented" role="tablist" aria-label="Input method">
+        <div className="segmented" role="tablist" aria-label={t.inputMethodLabel}>
           <button
             type="button"
             role="tab"
@@ -246,7 +257,7 @@ export function UploadPanel({
             }}
             disabled={isAnalyzing}
           >
-            Upload File
+            {t.tabFile}
           </button>
           <button
             type="button"
@@ -259,7 +270,7 @@ export function UploadPanel({
             }}
             disabled={isAnalyzing}
           >
-            Paste Text
+            {t.tabText}
           </button>
         </div>
 
@@ -269,7 +280,7 @@ export function UploadPanel({
             className="btn btn--ghost btn--sm"
             onClick={onToggleCollapse}
           >
-            Collapse
+            {t.collapse}
           </button>
         )}
       </div>
@@ -297,7 +308,7 @@ export function UploadPanel({
           <button
             type="button"
             className="alert__close"
-            aria-label="Dismiss error"
+            aria-label={messages.alerts.dismissError}
             onClick={() => {
               setLocalError(null);
               onDismissError();
@@ -320,7 +331,7 @@ export function UploadPanel({
             }}
             role="button"
             tabIndex={0}
-            aria-label="Select a document file to analyze"
+            aria-label={t.dropzoneAriaLabel}
             onKeyDown={(e) => {
               if (isAnalyzing) return;
               if (e.key === "Enter" || e.key === " ") {
@@ -367,7 +378,7 @@ export function UploadPanel({
                   onClick={() => setSelectedFile(null)}
                   disabled={isAnalyzing}
                 >
-                  Clear
+                  {t.clear}
                 </button>
                 <button
                   type="button"
@@ -375,7 +386,7 @@ export function UploadPanel({
                   onClick={() => fileInputRef.current?.click()}
                   disabled={isAnalyzing}
                 >
-                  Replace
+                  {t.replace}
                 </button>
               </div>
             ) : (
@@ -398,7 +409,7 @@ export function UploadPanel({
                 </svg>
                 <div className="dropzone__copy">
                   <span className="dropzone__prompt">
-                    Drop file or <strong>browse</strong>
+                    {t.dropPromptPrefix} <strong>{t.dropPromptStrong}</strong>
                   </span>
                   <span className="dropzone__exts mono">
                     {acceptedExtensions.join(" ")}
@@ -412,13 +423,13 @@ export function UploadPanel({
       ) : (
         <div className="upload-panel__input-area">
           <label htmlFor="paste-input" className="sr-only">
-            Document text
+            {t.documentTextLabel}
           </label>
           <textarea
             id="paste-input"
             name="document_text"
             className="paste-area"
-            placeholder="Paste Chinese or English academic prose here (Ctrl/Cmd + Enter to analyze)…"
+            placeholder={t.pastePlaceholder}
             value={pastedText}
             onChange={(e) => setPastedText(e.target.value)}
             onKeyDown={(e) => {
@@ -431,11 +442,9 @@ export function UploadPanel({
             rows={6}
           />
           <div className="paste-area__footer">
-            <span className="upload-panel__note">
-              Supports plain prose, Markdown, LaTeX, or Typst snippets.
-            </span>
+            <span className="upload-panel__note">{t.pasteNote}</span>
             <span className="mono paste-area__count">
-              {pastedText.length.toLocaleString("en-US")} chars
+              {t.charCount(pastedText.length.toLocaleString(intlLocale))}
             </span>
           </div>
         </div>
@@ -444,7 +453,7 @@ export function UploadPanel({
       <div className="upload-panel__controls">
         <div className="control-group">
           <label htmlFor="preprocess-mode" className="control-label">
-            Preprocess
+            {t.preprocessLabel}
           </label>
           <select
             id="preprocess-mode"
@@ -453,10 +462,10 @@ export function UploadPanel({
             onChange={(e) => setMode(e.target.value as PreprocessMode)}
             disabled={isAnalyzing}
           >
-            <option value="auto">Auto</option>
-            <option value="paper">Paper</option>
-            <option value="essay">Essay</option>
-            <option value="off">Off</option>
+            <option value="auto">{t.preprocessAuto}</option>
+            <option value="paper">{t.preprocessPaper}</option>
+            <option value="essay">{t.preprocessEssay}</option>
+            <option value="off">{t.preprocessOff}</option>
           </select>
         </div>
 
@@ -464,7 +473,7 @@ export function UploadPanel({
           <>
             <div className="control-group">
               <label htmlFor="baseline-profile" className="control-label">
-                Baseline
+                {t.baselineLabel}
               </label>
               <select
                 id="baseline-profile"
@@ -475,14 +484,14 @@ export function UploadPanel({
                 }
                 disabled={isAnalyzing}
               >
-                <option value="general">General</option>
-                <option value="paper">Paper</option>
+                <option value="general">{t.baselineGeneral}</option>
+                <option value="paper">{t.baselinePaper}</option>
               </select>
             </div>
 
             <div className="control-group">
               <label htmlFor="metric-choice" className="control-label">
-                Metric
+                {t.metricLabel}
               </label>
               <select
                 id="metric-choice"
@@ -491,7 +500,7 @@ export function UploadPanel({
                 onChange={(e) => onMetricChange(e.target.value as MetricChoice)}
                 disabled={isAnalyzing}
               >
-                <option value="auto">Auto</option>
+                <option value="auto">{t.metricAuto}</option>
                 {metricOptions.map((key) => (
                   <option key={key} value={key}>
                     {metricShortLabel(key)}
@@ -506,13 +515,9 @@ export function UploadPanel({
           <label
             htmlFor="chunk-size"
             className="control-label"
-            title={
-              modeKind === "webgpu"
-                ? "Max tokens per bidirectional encoder window (up to model max 2048)"
-                : undefined
-            }
+            title={modeKind === "webgpu" ? t.chunkWebgpuTooltip : undefined}
           >
-            Chunk
+            {t.chunkLabel}
           </label>
           <select
             id="chunk-size"
@@ -547,13 +552,9 @@ export function UploadPanel({
           <label
             htmlFor="context-prefix"
             className="control-label"
-            title={
-              modeKind === "webgpu"
-                ? "Shared tokens between adjacent windows; overlapping tokens are scored in both windows and averaged (step = window − overlap)"
-                : undefined
-            }
+            title={modeKind === "webgpu" ? t.overlapWebgpuTooltip : undefined}
           >
-            {modeKind === "webgpu" ? "Overlap" : "Context"}
+            {modeKind === "webgpu" ? t.overlapLabel : t.contextLabel}
           </label>
           <select
             id="context-prefix"
@@ -584,7 +585,7 @@ export function UploadPanel({
               className="btn btn--secondary"
               onClick={onCancel}
             >
-              Cancel
+              {t.cancel}
             </button>
           ) : (
             <button
@@ -594,21 +595,21 @@ export function UploadPanel({
               onClick={handleSubmit}
               title={
                 modelState === "unavailable"
-                  ? "No detection model is available"
+                  ? t.btnTitleUnavailable
                   : modelState !== "ready"
-                    ? "Waiting for detection model"
+                    ? t.btnTitleWaiting
                     : undefined
               }
             >
               {modelState === "loading"
-                ? "Model Loading…"
+                ? t.btnModelLoading
                 : modelState === "connecting"
-                  ? "Connecting…"
+                  ? t.btnConnecting
                   : modelState === "unavailable"
-                    ? "Unavailable"
+                    ? t.btnUnavailable
                     : modelState === "error"
-                      ? "Model Error"
-                      : "Analyze"}
+                      ? t.btnModelError
+                      : t.btnAnalyze}
             </button>
           )}
         </div>
@@ -620,7 +621,7 @@ export function UploadPanel({
             <span className="progress-box__stage">
               <span className="spinner" aria-hidden="true" />
               {statusMessage ||
-                (statusStage === "scoring" ? "Scoring…" : "Preprocessing…")}
+                (statusStage === "scoring" ? t.statusScoring : t.statusPreprocessing)}
             </span>
             <span className="mono progress-box__count">{statusBadge}</span>
           </div>

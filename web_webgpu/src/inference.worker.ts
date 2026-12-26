@@ -10,6 +10,11 @@ import {
 import type { HeatmapSpan, SummaryStats } from "@shared/types";
 import { createPersistentModelCache } from "./modelCache";
 import { parseModelSource, type ParsedModelSource } from "./modelSource";
+import {
+  formatWorkerMessage,
+  type WorkerMsgCode,
+  type WorkerMsgParams,
+} from "./i18n";
 import { buildEmptyHeatmapSpan, segmentTextToSpans } from "./preprocess";
 import {
   DEFAULT_MAX_LENGTH,
@@ -176,26 +181,70 @@ function ensureBackend(): Promise<"webgpu" | "wasm"> {
   return backendPromise;
 }
 
-function formatLoadError(source: ParsedModelSource, err: unknown): string {
+class StructuredWorkerError extends Error {
+  readonly msgCode: WorkerMsgCode;
+  readonly msgParams: WorkerMsgParams;
+  readonly isModelLoadError: boolean;
+
+  constructor(
+    msgCode: WorkerMsgCode,
+    msgParams: WorkerMsgParams,
+    isModelLoadError = false,
+  ) {
+    super(formatWorkerMessage(msgCode, msgParams, "en"));
+    this.name = "StructuredWorkerError";
+    this.msgCode = msgCode;
+    this.msgParams = msgParams;
+    this.isModelLoadError = isModelLoadError;
+  }
+}
+
+function postStatus(
+  requestId: number,
+  stage: string,
+  msgCode: WorkerMsgCode,
+  msgParams?: WorkerMsgParams,
+): void {
+  post({
+    type: "status",
+    requestId,
+    stage,
+    message: formatWorkerMessage(msgCode, msgParams, "en"),
+    msgCode,
+    msgParams,
+  });
+}
+
+function buildLoadError(
+  source: ParsedModelSource,
+  err: unknown,
+): StructuredWorkerError {
+  if (err instanceof StructuredWorkerError) {
+    return new StructuredWorkerError(err.msgCode, err.msgParams, true);
+  }
   const msg = err instanceof Error ? err.message : String(err);
   const isNotFound =
     /\b404\b|not\s*found|unauthorized|could not locate|entry not found/i.test(msg);
 
   if (source.isPlaceholder && isNotFound) {
-    return (
-      `Placeholder model repository "${source.canonicalUrl}" is not uploaded yet (HTTP 404). ` +
-      `Upload your exported ONNX bundle (model.onnx, tokenizer files, webgpu_config.json) ` +
-      `to Hugging Face, then set ?model=<url> or edit the Model URL input above.`
+    return new StructuredWorkerError(
+      "placeholder_404",
+      { url: source.canonicalUrl },
+      true,
     );
   }
   if (isNotFound) {
-    return (
-      `Model "${source.canonicalUrl}" could not be loaded (404 / access denied). ` +
-      `Verify the URL/mirror is reachable, public, and contains model.onnx, tokenizer files, and config.json. ` +
-      `Details: ${msg}`
+    return new StructuredWorkerError(
+      "model_not_found",
+      { url: source.canonicalUrl, detail: msg },
+      true,
     );
   }
-  return `Failed to load WebGPU model "${source.canonicalUrl}": ${msg}`;
+  return new StructuredWorkerError(
+    "model_load_failed",
+    { url: source.canonicalUrl, detail: msg },
+    true,
+  );
 }
 
 function toNumberArray(tensor: OnnxSessionOutputTensor): number[] {
@@ -252,7 +301,7 @@ async function fetchWebGPUConfig(
     return {};
   }
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} while fetching webgpu_config.json`);
+    throw new StructuredWorkerError("config_http_error", { status: res.status });
   }
   const rawText = await res.text();
   try {
@@ -429,12 +478,7 @@ async function ensureLoaded(
     if (info.status === "initiate") {
       if (info.file !== lastFile) {
         lastFile = info.file;
-        post({
-          type: "status",
-          requestId,
-          stage: "loading",
-          message: `Loading ${info.file}…`,
-        });
+        postStatus(requestId, "loading", "loading_file", { file: info.file });
       }
       return;
     }
@@ -444,12 +488,7 @@ async function ensureLoaded(
     if (info.status === "download") {
       if (fromCache && info.file !== lastCacheFile) {
         lastCacheFile = info.file;
-        post({
-          type: "status",
-          requestId,
-          stage: "loading",
-          message: `Loading ${info.file} from local cache…`,
-        });
+        postStatus(requestId, "loading", "loading_cached_file", { file: info.file });
       }
       return;
     }
@@ -458,12 +497,7 @@ async function ensureLoaded(
       if (fromCache) {
         if (info.file !== lastCacheFile) {
           lastCacheFile = info.file;
-          post({
-            type: "status",
-            requestId,
-            stage: "loading",
-            message: `Loading ${info.file} from local cache…`,
-          });
+          postStatus(requestId, "loading", "loading_cached_file", { file: info.file });
         }
         return;
       }
@@ -482,12 +516,7 @@ async function ensureLoaded(
       if (pct !== lastPct || info.file !== lastFile) {
         lastPct = pct;
         lastFile = info.file;
-        post({
-          type: "status",
-          requestId,
-          stage: "downloading",
-          message: `Downloading ${info.file}…`,
-        });
+        postStatus(requestId, "downloading", "downloading_file", { file: info.file });
         post({
           type: "progress",
           requestId,
@@ -497,22 +526,14 @@ async function ensureLoaded(
         });
       }
     } else if (info.status === "done" && /\.onnx$/i.test(info.file)) {
-      post({
-        type: "status",
-        requestId,
-        stage: "loading",
-        message: `Initializing ${currentInitDevice.toUpperCase()} ONNX session…`,
+      postStatus(requestId, "loading", "init_session", {
+        device: currentInitDevice.toUpperCase(),
       });
     }
   };
 
   try {
-    post({
-      type: "status",
-      requestId,
-      stage: "loading",
-      message: `Loading config from ${source.shortName}…`,
-    });
+    postStatus(requestId, "loading", "loading_config", { name: source.shortName });
     const cfg = await fetchWebGPUConfig(source);
     throwIfCancelled(requestId);
 
@@ -570,12 +591,7 @@ async function ensureLoaded(
       ) {
         effectiveDevice = "wasm";
         currentInitDevice = "wasm";
-        post({
-          type: "status",
-          requestId,
-          stage: "loading",
-          message: "WebGPU unavailable for this model; switching to WASM SIMD…",
-        });
+        postStatus(requestId, "loading", "webgpu_fallback");
         model = await loadModelForDevice("wasm");
       } else {
         throw err;
@@ -600,8 +616,7 @@ async function ensureLoaded(
     if (err instanceof CancelledError) {
       throw err;
     }
-    const friendly = formatLoadError(source, err);
-    throw Object.assign(new Error(friendly), { isModelLoadError: true });
+    throw buildLoadError(source, err);
   }
 }
 
@@ -651,7 +666,8 @@ async function runAnalyze(
         type: "error",
         requestId,
         status: 400,
-        message: "Tokenizer produced zero tokens for the input text.",
+        message: formatWorkerMessage("zero_tokens", undefined, "en"),
+        msgCode: "zero_tokens",
       });
       return;
     }
@@ -708,20 +724,17 @@ async function runAnalyze(
 
     const session = extractInferenceSession(model);
     if (!session) {
-      throw new Error(
-        "Loaded ONNX model does not expose an executable InferenceSession.",
-      );
+      throw new StructuredWorkerError("missing_session", {});
     }
 
     const temperature = Math.max(0.05, config.calibration?.temperature ?? 1.0);
     const docThreshold = config.calibration?.doc_threshold ?? 0.5;
     const deviceLabel = device.toUpperCase();
 
-    post({
-      type: "status",
-      requestId,
-      stage: "scoring",
-      message: `Scoring chunk 1 / ${windows.length} (${deviceLabel})…`,
+    postStatus(requestId, "scoring", "scoring_chunk", {
+      chunk: 1,
+      total: windows.length,
+      device: deviceLabel,
     });
     post({
       type: "progress",
@@ -734,11 +747,10 @@ async function runAnalyze(
     for (let w = 0; w < windows.length; w += 1) {
       throwIfCancelled(requestId);
       if (w > 0) {
-        post({
-          type: "status",
-          requestId,
-          stage: "scoring",
-          message: `Scoring chunk ${w + 1} / ${windows.length} (${deviceLabel})…`,
+        postStatus(requestId, "scoring", "scoring_chunk", {
+          chunk: w + 1,
+          total: windows.length,
+          device: deviceLabel,
         });
       }
 
@@ -767,10 +779,9 @@ async function runAnalyze(
       const docTensor = outputs.doc_logit;
       const tokTensor = outputs.token_logits;
       if (!docTensor || !tokTensor) {
-        throw new Error(
-          `ONNX model outputs must include "doc_logit" and "token_logits" ` +
-            `(received: ${Object.keys(outputs).join(", ") || "none"}).`,
-        );
+        throw new StructuredWorkerError("missing_outputs", {
+          keys: Object.keys(outputs).join(", "),
+        });
       }
 
       const docArr = toNumberArray(docTensor);
@@ -797,12 +808,7 @@ async function runAnalyze(
     }
 
     throwIfCancelled(requestId);
-    post({
-      type: "status",
-      requestId,
-      stage: "analyzing",
-      message: "Mapping token scores to sentences…",
-    });
+    postStatus(requestId, "analyzing", "mapping_spans");
 
     const contentTokenProbs = contentIds.map((_, idx) =>
       probCounts[idx] > 0 ? probSums[idx] / probCounts[idx] : 0.5,
@@ -860,6 +866,18 @@ async function runAnalyze(
   } catch (err) {
     if (err instanceof CancelledError || isCancelled(requestId)) {
       post({ type: "cancelled", requestId });
+      return;
+    }
+    if (err instanceof StructuredWorkerError) {
+      post({
+        type: "error",
+        requestId,
+        status: 0,
+        message: err.message,
+        msgCode: err.msgCode,
+        msgParams: err.msgParams,
+        isModelLoadError: err.isModelLoadError,
+      });
       return;
     }
     const isModelLoadError =

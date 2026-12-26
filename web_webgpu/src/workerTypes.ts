@@ -1,5 +1,6 @@
 import type { WebGPUCacheInfo } from "@shared/adapter";
 import type { HeatmapSpan, SummaryStats } from "@shared/types";
+import type { WorkerMsgCode, WorkerMsgParams } from "./i18n";
 
 // Matches `DEFAULT_PAPER_PROMPT` in `finetune/config.py` and `aigc_detect/backends/hf_transformers.py`.
 export const DEFAULT_PAPER_PROMPT =
@@ -49,7 +50,14 @@ export type WorkerOutMessage =
   | { type: "model_loading"; loading: boolean }
   | { type: "cache_info"; modelUrl: string; info: WebGPUCacheInfo }
   | { type: "config_prompt"; requestId: number; promptEnabled: boolean }
-  | { type: "status"; requestId: number; stage: string; message: string }
+  | {
+      type: "status";
+      requestId: number;
+      stage: string;
+      message: string;
+      msgCode?: WorkerMsgCode;
+      msgParams?: WorkerMsgParams;
+    }
   | {
       type: "progress";
       requestId: number;
@@ -64,5 +72,7 @@ export type WorkerOutMessage =
       requestId: number;
       status: number;
       message: string;
+      msgCode?: WorkerMsgCode;
+      msgParams?: WorkerMsgParams;
       isModelLoadError?: boolean;
     };

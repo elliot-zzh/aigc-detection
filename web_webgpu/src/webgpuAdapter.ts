@@ -12,6 +12,16 @@ import {
   DEFAULT_HF_MODEL_URL,
   parseModelSource,
 } from "./modelSource";
+import {
+  DEFAULT_LOCALE,
+  formatAdapterMessage,
+  formatModelSourceError,
+  formatWorkerMessage,
+  getMessages,
+  type Locale,
+  type WorkerMsgCode,
+  type WorkerMsgParams,
+} from "./i18n";
 import { preprocessText } from "./preprocess";
 import {
   DEFAULT_MAX_LENGTH,
@@ -103,17 +113,33 @@ function persistModelUrl(canonicalUrl: string): void {
   window.history.replaceState(null, "", url.toString());
 }
 
-export function createWebGPUAdapter(): DetectorAdapter {
+interface ErrorPayload {
+  message: string;
+  msgCode?: WorkerMsgCode;
+  msgParams?: WorkerMsgParams;
+}
+
+export function createWebGPUAdapter(
+  getLocale: () => Locale = () => DEFAULT_LOCALE,
+): DetectorAdapter {
   let modelUrl = getInitialModelUrl();
   let promptEnabled = false;
   let promptUserOverride = false;
   let detectedBackend: "webgpu" | "wasm" = "wasm";
   let backendKind: "webgpu" | "wasm" | "detecting" = "detecting";
   let loadedModelUrl: string | null = null;
-  let lastError: string | null = null;
+  let lastErrorPayload: ErrorPayload | null = null;
   let isLoading = false;
   let cacheInfo: WebGPUCacheInfo | null = null;
   let nextRequestId = 1;
+
+  const resolveErrorText = (err: ErrorPayload | null): string | null => {
+    if (!err) return null;
+    if (err.msgCode) {
+      return formatWorkerMessage(err.msgCode, err.msgParams, getLocale());
+    }
+    return err.message;
+  };
 
   const listeners = new Set<() => void>();
   const pendingRequests = new Map<number, PendingRequest>();
@@ -177,7 +203,10 @@ export function createWebGPUAdapter(): DetectorAdapter {
       case "status": {
         const req = pendingRequests.get(msg.requestId);
         if (req && !req.aborted) {
-          req.callbacks.onStatus({ stage: msg.stage, message: msg.message });
+          const message = msg.msgCode
+            ? formatWorkerMessage(msg.msgCode, msg.msgParams, getLocale())
+            : msg.message;
+          req.callbacks.onStatus({ stage: msg.stage, message });
         }
         break;
       }
@@ -198,7 +227,7 @@ export function createWebGPUAdapter(): DetectorAdapter {
         pendingRequests.delete(msg.requestId);
         loadedModelUrl = req.modelUrl;
         backendKind = msg.payload.device;
-        lastError = null;
+        lastErrorPayload = null;
         emit();
         if (req.aborted) {
           req.resolve();
@@ -258,8 +287,13 @@ export function createWebGPUAdapter(): DetectorAdapter {
       }
       case "error": {
         const req = pendingRequests.get(msg.requestId);
+        const payload: ErrorPayload = {
+          message: msg.message,
+          msgCode: msg.msgCode,
+          msgParams: msg.msgParams,
+        };
         if (msg.isModelLoadError) {
-          lastError = msg.message;
+          lastErrorPayload = payload;
           emit();
         }
         if (!req) break;
@@ -267,7 +301,7 @@ export function createWebGPUAdapter(): DetectorAdapter {
         if (!req.aborted) {
           req.callbacks.onError({
             status: msg.status,
-            message: msg.message,
+            message: resolveErrorText(payload) ?? msg.message,
           });
         }
         req.resolve();
@@ -277,8 +311,12 @@ export function createWebGPUAdapter(): DetectorAdapter {
   });
 
   worker.addEventListener("error", (ev) => {
-    const message = ev.message || "Inference worker crashed unexpectedly.";
-    lastError = message;
+    const payload: ErrorPayload = {
+      message: ev.message || "Inference worker crashed unexpectedly.",
+      msgCode: "worker_crash",
+      msgParams: { detail: ev.message || "" },
+    };
+    lastErrorPayload = payload;
     isLoading = false;
     if (resolveBackendReady) {
       const done = resolveBackendReady;
@@ -286,10 +324,11 @@ export function createWebGPUAdapter(): DetectorAdapter {
       done("wasm");
     }
     emit();
+    const localizedMessage = resolveErrorText(payload) ?? payload.message;
     for (const [id, req] of pendingRequests.entries()) {
       pendingRequests.delete(id);
       if (!req.aborted) {
-        req.callbacks.onError({ status: 0, message });
+        req.callbacks.onError({ status: 0, message: localizedMessage });
       }
       req.resolve();
     }
@@ -300,7 +339,7 @@ export function createWebGPUAdapter(): DetectorAdapter {
   const buildHealth = (): HealthResponse => {
     const modelState: HealthResponse["model_state"] = isLoading
       ? "loading"
-      : lastError && loadedModelUrl !== modelUrl
+      : lastErrorPayload && loadedModelUrl !== modelUrl
         ? "error"
         : "ready";
     let shortName = modelUrl;
@@ -316,7 +355,7 @@ export function createWebGPUAdapter(): DetectorAdapter {
       model: modelUrl,
       model_id: modelUrl,
       device: backendKind === "detecting" ? null : backendKind,
-      error: lastError,
+      error: resolveErrorText(lastErrorPayload),
       models: [
         {
           id: modelUrl,
@@ -333,10 +372,13 @@ export function createWebGPUAdapter(): DetectorAdapter {
 
   return {
     mode: "webgpu",
-    appSubtitle: "WebGPU Local",
+    get appSubtitle() {
+      return getMessages(getLocale()).webgpu?.subtitle ?? "WebGPU Local";
+    },
     acceptedExtensions: WEBGPU_ACCEPTED_EXTENSIONS,
-    fileNote:
-      "Runs locally in your browser with ONNX Runtime Web (WebGPU or WASM fallback). Model weights are cached persistently on this device. Supports text-based PDF (OCR excluded), DOCX, TXT, Markdown, LaTeX, and Typst files.",
+    get fileNote() {
+      return getMessages(getLocale()).webgpu?.fileNote ?? "";
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -350,12 +392,17 @@ export function createWebGPUAdapter(): DetectorAdapter {
       defaultModelRepo: DEFAULT_HF_MODEL_URL,
       defaultModelUrl: DEFAULT_HF_MODEL_URL,
       setModelRepo: (nextInput: string) => {
-        const parsed = parseModelSource(nextInput);
+        let parsed;
+        try {
+          parsed = parseModelSource(nextInput);
+        } catch (err) {
+          throw new Error(formatModelSourceError(err, getLocale()));
+        }
         const canonical = parsed.canonicalUrl;
         if (canonical !== modelUrl) {
           modelUrl = canonical;
           loadedModelUrl = null;
-          lastError = null;
+          lastErrorPayload = null;
           cacheInfo = null;
           promptEnabled = false;
           promptUserOverride = false;
@@ -399,13 +446,14 @@ export function createWebGPUAdapter(): DetectorAdapter {
     },
     analyze: async (params: AnalyzeParams, callbacks, signal) => {
       const startTime = performance.now();
+      const activeLocale = getLocale();
 
       try {
         callbacks.onStatus({
           stage: "preprocessing",
           message: params.file
-            ? `Reading and normalizing ${params.file.name}…`
-            : "Normalizing text…",
+            ? formatAdapterMessage("reading_file", activeLocale, params.file.name)
+            : formatAdapterMessage("normalizing_text", activeLocale),
         });
 
         const filename = params.file ? params.file.name : "pasted.txt";
@@ -413,22 +461,25 @@ export function createWebGPUAdapter(): DetectorAdapter {
         let pages: number | null = null;
         if (params.file && filename.toLowerCase().endsWith(".pdf")) {
           try {
-            const extracted = await extractPdfText(params.file);
+            const extracted = await extractPdfText(params.file, activeLocale);
             rawText = extracted.text;
             pages = extracted.pages;
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            const status = /scanned|image-only|\bocr\b|no extractable text/i.test(
-              message,
-            )
-              ? 422
-              : 400;
+            const status =
+              err instanceof Error &&
+              "status" in err &&
+              typeof (err as { status?: unknown }).status === "number"
+                ? (err as { status: number }).status
+                : /scanned|image-only|\bocr\b|no extractable text/i.test(message)
+                  ? 422
+                  : 400;
             callbacks.onError({ status, message });
             return;
           }
         } else if (params.file && filename.toLowerCase().endsWith(".docx")) {
           try {
-            rawText = await extractDocxText(params.file);
+            rawText = await extractDocxText(params.file, activeLocale);
           } catch (err) {
             callbacks.onError({
               status: 400,
@@ -444,7 +495,7 @@ export function createWebGPUAdapter(): DetectorAdapter {
         if (!rawText.trim()) {
           callbacks.onError({
             status: 400,
-            message: "Input document is empty. Provide text or a non-empty file.",
+            message: formatAdapterMessage("empty_input", activeLocale),
           });
           return;
         }
@@ -453,15 +504,14 @@ export function createWebGPUAdapter(): DetectorAdapter {
         if (!prep.processedText.trim()) {
           callbacks.onError({
             status: 400,
-            message:
-              "No readable prose remained after preprocessing. Try setting Preprocess to Off.",
+            message: formatAdapterMessage("empty_after_preprocess", activeLocale),
           });
           return;
         }
         if (signal?.aborted) return;
 
         const requestId = nextRequestId++;
-        lastError = null;
+        lastErrorPayload = null;
 
         await new Promise<void>((resolve) => {
           const req: PendingRequest = {

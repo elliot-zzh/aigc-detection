@@ -39,7 +39,7 @@ Override ports with `BACKEND_PORT` / `FRONTEND_PORT`, and override the default m
 
 `web_webgpu/` runs detection entirely in the browser with no Python server:
 
-- **Default model**: `https://huggingface.co/Ellliottt/aigc-detect-paper-small-onnx` (supports custom Hugging Face repo IDs, full URLs, and HF mirrors).
+- **Default model**: `https://hf-mirror.com/Ellliottt/aigc-detect-paper-small-onnx` (supports custom Hugging Face repo IDs, full URLs, and official `https://huggingface.co/...`).
 - **Non-blocking worker**: Inference runs inside a dedicated Web Worker (`inference.worker.ts`) via `@huggingface/transformers` (WebGPU with WASM fallback).
 - **Persistent caching**: Downloaded ONNX weights are cached in OPFS with automatic Cache API fallback (`modelCache.ts`).
 - **Document extraction**: Client-side extraction for PDF, DOCX, Markdown, LaTeX, Typst, and TXT (OCR excluded).

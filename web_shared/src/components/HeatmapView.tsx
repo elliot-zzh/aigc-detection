@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { AnalyzeResponse, HeatmapSpan } from "../types";
 import { formatPct, getCanvasBgColor, getMinimapColor } from "../heat";
+import { EN_MESSAGES, type DetectorMessages } from "../i18n";
 
 interface HeatmapViewProps {
   data: AnalyzeResponse;
@@ -10,6 +11,7 @@ interface HeatmapViewProps {
   onHoverSpan: (index: number | null) => void;
   onTogglePinSpan: (index: number) => void;
   onPinAndFocusSpan: (index: number) => void;
+  messages?: DetectorMessages;
 }
 
 export function HeatmapView({
@@ -19,7 +21,9 @@ export function HeatmapView({
   onHoverSpan,
   onTogglePinSpan,
   onPinAndFocusSpan,
+  messages = EN_MESSAGES,
 }: HeatmapViewProps) {
+  const h = messages.heatmap;
   const [filterHighRisk, setFilterHighRisk] = useState(false);
   const [copied, setCopied] = useState(false);
   const [flashIndex, setFlashIndex] = useState<number | null>(null);
@@ -107,24 +111,24 @@ export function HeatmapView({
   };
 
   return (
-    <section className="heatmap-panel" aria-label="Document heatmap">
+    <section className="heatmap-panel" aria-label={h.sectionLabel}>
       <div className="heatmap-toolbar">
-        <div className="heat-legend" aria-label="Heatmap risk scale">
-          <span className="heat-legend__label">Low</span>
+        <div className="heat-legend" aria-label={h.legendLabel}>
+          <span className="heat-legend__label">{h.legendLow}</span>
           <div className="heat-legend__bar" aria-hidden="true" />
-          <span className="heat-legend__label">High</span>
+          <span className="heat-legend__label">{h.legendHigh}</span>
           <span className="heat-legend__ticks mono">0 / 40 / 65 / 100%</span>
         </div>
 
         <div className="heatmap-toolbar__actions">
-          <div className="segmented segmented--sm" role="group" aria-label="Span filter">
+          <div className="segmented segmented--sm" role="group" aria-label={h.filterGroupLabel}>
             <button
               type="button"
               className={`segmented__btn ${!filterHighRisk ? "is-active" : ""}`}
               onClick={() => setFilterHighRisk(false)}
               aria-pressed={!filterHighRisk}
             >
-              All ({proseSpans.length})
+              {h.filterAll(proseSpans.length)}
             </button>
             <button
               type="button"
@@ -132,7 +136,7 @@ export function HeatmapView({
               onClick={() => setFilterHighRisk(true)}
               aria-pressed={filterHighRisk}
             >
-              High ≥65% ({highRiskCount})
+              {h.filterHigh(highRiskCount)}
             </button>
           </div>
 
@@ -141,7 +145,7 @@ export function HeatmapView({
             className="btn btn--secondary btn--sm"
             onClick={handleCopy}
           >
-            {copied ? "Copied" : "Copy Text"}
+            {copied ? h.copied : h.copyText}
           </button>
 
           <button
@@ -149,17 +153,17 @@ export function HeatmapView({
             className="btn btn--secondary btn--sm"
             onClick={handleDownloadJson}
           >
-            Export JSON
+            {h.exportJson}
           </button>
         </div>
       </div>
 
       <div className="minimap-bar">
-        <span className="minimap-bar__label">Minimap</span>
+        <span className="minimap-bar__label">{h.minimapLabel}</span>
         <div
           className="minimap"
           role="navigation"
-          aria-label="Document risk distribution minimap"
+          aria-label={h.minimapAriaLabel}
           onMouseLeave={() => onHoverSpan(null)}
         >
           {proseSpans.map((span) => {
@@ -176,8 +180,15 @@ export function HeatmapView({
                   flexGrow: Math.max(span.n_tokens, 1),
                   backgroundColor: getMinimapColor(span.ai_prob),
                 }}
-                title={`Span #${span.index + 1} · AI Risk ${formatPct(span.ai_prob)} · ${span.n_tokens} tok`}
-                aria-label={`Jump to span ${span.index + 1}, AI risk ${formatPct(span.ai_prob)}`}
+                title={h.minimapSegTitle(
+                  span.index + 1,
+                  formatPct(span.ai_prob),
+                  span.n_tokens,
+                )}
+                aria-label={h.minimapSegAriaLabel(
+                  span.index + 1,
+                  formatPct(span.ai_prob),
+                )}
                 onMouseEnter={() => onHoverSpan(span.index)}
                 onClick={() => jumpToSpan(span.index)}
               />

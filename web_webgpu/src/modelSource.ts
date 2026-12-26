@@ -1,6 +1,25 @@
-export const DEFAULT_HF_HOST = "https://huggingface.co";
+export const DEFAULT_HF_HOST = "https://hf-mirror.com";
+export const ALT_HF_HOST = "https://huggingface.co";
 export const DEFAULT_HF_MODEL_ID = "Ellliottt/aigc-detect-paper-small-onnx";
 export const DEFAULT_HF_MODEL_URL = `${DEFAULT_HF_HOST}/${DEFAULT_HF_MODEL_ID}`;
+
+export type ModelSourceErrorCode =
+  | "invalid_repo"
+  | "invalid_url"
+  | "unsupported_protocol"
+  | "missing_org_repo";
+
+export class ModelSourceError extends Error {
+  readonly code: ModelSourceErrorCode;
+  readonly value: string;
+
+  constructor(code: ModelSourceErrorCode, value: string, message: string) {
+    super(message);
+    this.name = "ModelSourceError";
+    this.code = code;
+    this.value = value;
+  }
+}
 
 export interface ParsedModelSource {
   canonicalUrl: string;
@@ -22,8 +41,10 @@ function validateRepoId(repoId: string): void {
     repoId.endsWith(".git") ||
     repoId.endsWith(".ipynb")
   ) {
-    throw new Error(
-      `Invalid model repository "${repoId}". Expected "org/repo" or a full URL like "https://huggingface.co/org/repo".`,
+    throw new ModelSourceError(
+      "invalid_repo",
+      repoId,
+      `Invalid model repository "${repoId}". Expected "org/repo" or a full URL like "${DEFAULT_HF_HOST}/org/repo".`,
     );
   }
 }
@@ -52,13 +73,17 @@ export function parseModelSource(raw: string): ParsedModelSource {
   try {
     url = new URL(input);
   } catch {
-    throw new Error(
-      `Invalid model URL "${input}". Enter a full URL like "https://huggingface.co/org/repo" or a mirror URL.`,
+    throw new ModelSourceError(
+      "invalid_url",
+      input,
+      `Invalid model URL "${input}". Enter a full URL like "${DEFAULT_HF_HOST}/org/repo" or "${ALT_HF_HOST}/org/repo".`,
     );
   }
 
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error(
+    throw new ModelSourceError(
+      "unsupported_protocol",
+      url.protocol,
       `Unsupported URL protocol "${url.protocol}". Use http:// or https://.`,
     );
   }
@@ -69,8 +94,10 @@ export function parseModelSource(raw: string): ParsedModelSource {
     .filter(Boolean);
 
   if (segments.length < 2) {
-    throw new Error(
-      `Model URL "${input}" must include both org and repo (e.g. "https://hf-mirror.com/org/repo").`,
+    throw new ModelSourceError(
+      "missing_org_repo",
+      input,
+      `Model URL "${input}" must include both org and repo (e.g. "${DEFAULT_HF_HOST}/org/repo").`,
     );
   }
 

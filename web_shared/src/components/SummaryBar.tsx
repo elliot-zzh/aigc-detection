@@ -19,6 +19,7 @@ import {
   shortModelName,
   verdictMeta,
 } from "../heat";
+import { EN_MESSAGES, type DetectorMessages, type Locale } from "../i18n";
 
 function formatCutoff(value: number, signed = false): string {
   const s = value.toFixed(2);
@@ -30,24 +31,27 @@ function BaselineGaugeRow({
   value,
   baseline,
   signed,
+  messages,
 }: {
   name: string;
   value: number | null;
   baseline: MetricBaseline;
   signed?: boolean;
+  messages: DetectorMessages;
 }) {
+  const s = messages.summary;
   const ev = evaluateMetricBaseline(value, baseline);
   const humanOp = baseline.direction === "lower_is_ai" ? "≥" : "≤";
   const aiOp = baseline.direction === "lower_is_ai" ? "≤" : "≥";
   const strictLine =
     baseline.strict_ai_cutoff !== undefined
-      ? `\nHuman p99 (1% FPR): ${aiOp}${formatCutoff(baseline.strict_ai_cutoff, signed)}`
+      ? `\n${s.strictLine(aiOp, formatCutoff(baseline.strict_ai_cutoff, signed))}`
       : "";
   const benchLine =
     baseline.auroc !== undefined
-      ? `\nAUROC: ${baseline.auroc.toFixed(3)}${baseline.tpr_at_5pct_fpr !== undefined ? ` | TPR@5%: ${Math.round(baseline.tpr_at_5pct_fpr * 100)}%` : ""}${baseline.tpr_at_1pct_fpr !== undefined ? ` | TPR@1%: ${Math.round(baseline.tpr_at_1pct_fpr * 100)}%` : ""}${baseline.weak ? " (low separation)" : ""}`
+      ? `\nAUROC: ${baseline.auroc.toFixed(3)}${baseline.tpr_at_5pct_fpr !== undefined ? ` | TPR@5%: ${Math.round(baseline.tpr_at_5pct_fpr * 100)}%` : ""}${baseline.tpr_at_1pct_fpr !== undefined ? ` | TPR@1%: ${Math.round(baseline.tpr_at_1pct_fpr * 100)}%` : ""}${baseline.weak ? s.lowSepInline : ""}`
       : "";
-  const tooltip = `${name} (${baseline.direction === "lower_is_ai" ? "lower = more AI" : "higher = more AI"})\nMedian: Human ${formatCutoff(baseline.human_median, signed)} | AI ${formatCutoff(baseline.ai_median, signed)}\nHuman p80: ${humanOp}${formatCutoff(baseline.human_cutoff, signed)} | p95: ${aiOp}${formatCutoff(baseline.ai_cutoff, signed)}${strictLine}${benchLine}`;
+  const tooltip = `${name} (${baseline.direction === "lower_is_ai" ? s.lowerIsAi : s.higherIsAi})\n${s.medianLine(formatCutoff(baseline.human_median, signed), formatCutoff(baseline.ai_median, signed))}\n${s.cutoffLine(humanOp, formatCutoff(baseline.human_cutoff, signed), aiOp, formatCutoff(baseline.ai_cutoff, signed))}${strictLine}${benchLine}`;
 
   return (
     <div className="gauge-cell" title={tooltip}>
@@ -97,6 +101,8 @@ interface SummaryBarProps {
   metricChoice: MetricChoice;
   onBaselineChange: (baseline: BaselineProfile) => void;
   onMetricChange: (metric: MetricChoice) => void;
+  messages?: DetectorMessages;
+  locale?: Locale;
 }
 
 export function SummaryBar({
@@ -105,9 +111,14 @@ export function SummaryBar({
   metricChoice,
   onBaselineChange,
   onMetricChange,
+  messages = EN_MESSAGES,
+  locale = "en",
 }: SummaryBarProps) {
+  const s = messages.summary;
+  const intlLocale = locale === "zh" ? "zh-CN" : "en-US";
   const { document: doc, preprocess, summary } = data;
   const verdict = verdictMeta(summary.verdict);
+  const verdictLabel = messages.verdict[summary.verdict];
   const aiProbPct =
     summary.ai_probability !== null
       ? Math.round(Math.min(1, Math.max(0, summary.ai_probability)) * 100)
@@ -143,7 +154,7 @@ export function SummaryBar({
   const showDeltaGauges = hasContrast;
 
   return (
-    <section className="verdict-band" aria-label="Analysis summary">
+    <section className="verdict-band" aria-label={s.sectionLabel}>
       <div
         className={
           isWebGPU
@@ -154,9 +165,9 @@ export function SummaryBar({
         <div className="kpi-block kpi-block--primary">
           <div className="kpi-block__top">
             <span className="kpi-block__label">
-              {isWebGPU ? "Document Head Risk" : "Document AI Risk"}
+              {isWebGPU ? s.docHeadRisk : s.docAiRisk}
             </span>
-            <span className={`badge ${verdict.className}`}>{verdict.label}</span>
+            <span className={`badge ${verdict.className}`}>{verdictLabel}</span>
           </div>
           <div className="kpi-block__row">
             <span
@@ -182,18 +193,16 @@ export function SummaryBar({
                     {summary.webgpu.temperature.toFixed(2)}
                   </>
                 ) : isWeak ? (
-                  <>
-                    Low separation (AUROC{" "}
-                    {activePrimaryBaseline?.auroc !== undefined
+                  s.lowSeparationAuroc(
+                    activePrimaryBaseline?.auroc !== undefined
                       ? activePrimaryBaseline.auroc.toFixed(2)
-                      : "—"}
-                    )
-                  </>
+                      : "—",
+                  )
                 ) : summary.human_percentile != null ? (
-                  <>
-                    Human {formatHumanPercentile(summary.human_percentile)} · Est.
-                    FPR {formatFpr(summary.estimated_fpr)}
-                  </>
+                  s.humanPctMeta(
+                    formatHumanPercentile(summary.human_percentile),
+                    formatFpr(summary.estimated_fpr),
+                  )
                 ) : (
                   "—"
                 )}
@@ -204,8 +213,8 @@ export function SummaryBar({
 
         <div className="kpi-block kpi-block--share">
           <div className="kpi-block__top">
-            <span className="kpi-block__label">High-Risk Share</span>
-            <span className="kpi-block__hint">Spans ≥ 65%</span>
+            <span className="kpi-block__label">{s.highRiskShare}</span>
+            <span className="kpi-block__hint">{s.highRiskHint}</span>
           </div>
           <div className="kpi-block__row">
             <span
@@ -235,7 +244,7 @@ export function SummaryBar({
               </div>
               <span className="kpi-block__meta mono">
                 {isWebGPU && summary.webgpu
-                  ? `Token mean ${formatPct(summary.webgpu.token_mean_prob)}`
+                  ? s.tokenMeanMeta(formatPct(summary.webgpu.token_mean_prob))
                   : `${shortModelName(summary.model)}`}
               </span>
             </div>
@@ -257,6 +266,7 @@ export function SummaryBar({
                       value={summary.delta_neg_fdg_norm ?? null}
                       baseline={activeBaselines.delta_neg_fdg_norm}
                       signed={true}
+                      messages={messages}
                     />
                   )}
                   {activeBaselines.neg_fdg_norm && (
@@ -265,6 +275,7 @@ export function SummaryBar({
                       value={summary.neg_fdg_norm ?? null}
                       baseline={activeBaselines.neg_fdg_norm}
                       signed={true}
+                      messages={messages}
                     />
                   )}
                   {activeBaselines.delta_lrr && (
@@ -273,6 +284,7 @@ export function SummaryBar({
                       value={summary.delta_lrr ?? null}
                       baseline={activeBaselines.delta_lrr}
                       signed={true}
+                      messages={messages}
                     />
                   )}
                   {activeBaselines.delta_log_rank && (
@@ -283,6 +295,7 @@ export function SummaryBar({
                       value={summary.delta_log_rank ?? null}
                       baseline={activeBaselines.delta_log_rank}
                       signed={true}
+                      messages={messages}
                     />
                   )}
                   {activeBaselines.delta_ll && (
@@ -291,6 +304,7 @@ export function SummaryBar({
                       value={summary.delta_ll ?? null}
                       baseline={activeBaselines.delta_ll}
                       signed={true}
+                      messages={messages}
                     />
                   )}
                 </>
@@ -302,22 +316,26 @@ export function SummaryBar({
                       value={summary.neg_fdg_norm ?? null}
                       baseline={activeBaselines.neg_fdg_norm}
                       signed={true}
+                      messages={messages}
                     />
                   )}
                   <BaselineGaugeRow
                     name={primaryKey === "lrr" ? "LRR *" : "LRR"}
                     value={summary.lrr}
                     baseline={activeBaselines.lrr ?? DEFAULT_BASELINES.lrr}
+                    messages={messages}
                   />
                   <BaselineGaugeRow
                     name={primaryKey === "log_rank" ? "Log-Rank *" : "Log-Rank"}
                     value={summary.log_rank}
                     baseline={activeBaselines.log_rank ?? DEFAULT_BASELINES.log_rank}
+                    messages={messages}
                   />
                   <BaselineGaugeRow
                     name={primaryKey === "lastde" ? "Lastde *" : "Lastde"}
                     value={summary.lastde}
                     baseline={activeBaselines.lastde ?? DEFAULT_BASELINES.lastde}
+                    messages={messages}
                   />
                 </>
               )}
@@ -327,10 +345,10 @@ export function SummaryBar({
       </div>
 
       {hasProfiles && (
-        <div className="verdict-band__controls" aria-label="Calibration profile">
+        <div className="verdict-band__controls" aria-label={s.calibrationLabel}>
           <div className="profile-group">
-            <span className="profile-group__label">Baseline</span>
-            <div className="segmented segmented--sm" role="group" aria-label="Baseline profile">
+            <span className="profile-group__label">{s.baselineLabel}</span>
+            <div className="segmented segmented--sm" role="group" aria-label={s.baselineGroupLabel}>
               {(["general", "paper"] as BaselineProfile[]).map((b) => (
                 <button
                   key={b}
@@ -339,26 +357,31 @@ export function SummaryBar({
                   onClick={() => onBaselineChange(b)}
                   aria-pressed={baseline === b}
                 >
-                  {b === "general" ? "General" : "Paper"}
+                  {b === "general" ? s.baselineGeneral : s.baselinePaper}
                 </button>
               ))}
             </div>
           </div>
 
           <div className="profile-group profile-group--scroll">
-            <span className="profile-group__label">Metric</span>
-            <div className="segmented segmented--sm" role="group" aria-label="Scoring metric">
-              {metricButtons.map((m) => (
+            <span className="profile-group__label">{s.metricLabel}</span>
+            <div className="segmented segmented--sm" role="group" aria-label={s.metricGroupLabel}>
+              {metricButtons.map((mKey) => (
                 <button
-                  key={m}
+                  key={mKey}
                   type="button"
-                  className={`segmented__btn ${metricChoice === m ? "is-active" : ""}`}
-                  onClick={() => onMetricChange(m)}
-                  aria-pressed={metricChoice === m}
+                  className={`segmented__btn ${metricChoice === mKey ? "is-active" : ""}`}
+                  onClick={() => onMetricChange(mKey)}
+                  aria-pressed={metricChoice === mKey}
                 >
-                  {m === "auto"
-                    ? `Auto (${metricShortLabel(summary.default_metric ?? (hasContrast ? "delta_neg_fdg_norm" : "lrr"))})`
-                    : metricShortLabel(m)}
+                  {mKey === "auto"
+                    ? s.metricAutoOption(
+                        metricShortLabel(
+                          summary.default_metric ??
+                            (hasContrast ? "delta_neg_fdg_norm" : "lrr"),
+                        ),
+                      )
+                    : metricShortLabel(mKey)}
                 </button>
               ))}
             </div>
@@ -379,9 +402,9 @@ export function SummaryBar({
             {isWeak && (
               <span
                 className="badge badge--neutral"
-                title="Weak or inverted separation in benchmark evaluation."
+                title={s.lowSeparationTitle}
               >
-                Low separation
+                {s.lowSeparationBadge}
               </span>
             )}
           </div>
@@ -394,19 +417,25 @@ export function SummaryBar({
             {doc.filename}
           </strong>
           <span className="format-tag">{doc.format.toUpperCase()}</span>
-          {doc.pages !== null && <span className="mono meta-item">{doc.pages} pg</span>}
+          {doc.pages !== null && (
+            <span className="mono meta-item">{s.pagesUnit(doc.pages)}</span>
+          )}
           <span className="meta-item mono">
-            {formatInt(doc.orig_chars)}→{formatInt(doc.clean_chars)} chars
-            {charDiffPct !== 0 ? ` (${charDiffPct > 0 ? "+" : ""}${charDiffPct}%)` : ""}
+            {s.charsUnit(
+              formatInt(doc.orig_chars, intlLocale),
+              formatInt(doc.clean_chars, intlLocale),
+              charDiffPct !== 0
+                ? ` (${charDiffPct > 0 ? "+" : ""}${charDiffPct}%)`
+                : "",
+            )}
           </span>
-          <span className="meta-item mono">{formatInt(doc.n_tokens)} tok</span>
           <span className="meta-item mono">
-            {doc.n_chunks} {doc.n_chunks === 1 ? "chunk" : "chunks"}
-            {doc.chunk_tokens !== undefined && doc.context_tokens !== undefined
-              ? isWebGPU
-                ? ` (${doc.chunk_tokens} / ${doc.context_tokens} overlap)`
-                : ` (${doc.chunk_tokens}+${doc.context_tokens})`
-              : ""}
+            {formatInt(doc.n_tokens, intlLocale)} tok
+          </span>
+          <span className="meta-item mono">
+            {isWebGPU
+              ? s.chunksWebgpu(doc.n_chunks, doc.chunk_tokens, doc.context_tokens)
+              : s.chunksServer(doc.n_chunks, doc.chunk_tokens, doc.context_tokens)}
           </span>
           <span className="meta-item mono">{(doc.latency_ms / 1000).toFixed(2)}s</span>
         </div>
