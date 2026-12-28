@@ -33,10 +33,18 @@ export interface WebGPUCacheInfo {
   backend: "opfs" | "cache-api" | "none";
 }
 
+export interface WebGPUModelPreset {
+  id: string;
+  label: string;
+  repoId: string;
+  url: string;
+}
+
 export interface WebGPUConfigMetadata {
   modelRepo: string;
   defaultModelRepo: string;
   defaultModelUrl: string;
+  presets?: readonly WebGPUModelPreset[];
   setModelRepo: (repoId: string) => void;
   promptEnabled: boolean;
   defaultPromptPrefix: string;
@@ -44,6 +52,15 @@ export interface WebGPUConfigMetadata {
   backendKind: "webgpu" | "wasm" | "detecting";
   cacheInfo?: WebGPUCacheInfo | null;
   clearCache?: () => Promise<void>;
+  calibrationProfile?: "small" | "base" | "generic";
+  temperature?: number;
+  defaultTemperature?: number;
+  docLogitOffset?: number;
+  defaultDocLogitOffset?: number;
+  calibrationOverridden?: boolean;
+  setTemperature?: (value: number) => void;
+  setDocLogitOffset?: (value: number) => void;
+  resetCalibration?: () => void;
 }
 
 export interface DetectorAdapter {

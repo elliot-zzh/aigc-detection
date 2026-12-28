@@ -308,6 +308,86 @@ a,
   white-space: nowrap;
 }
 
+.repo-bar__adv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.repo-bar__adv-btn.is-open,
+.repo-bar__adv-btn.is-modified {
+  color: var(--accent);
+}
+
+.repo-bar__adv-chevron {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 140ms ease;
+}
+
+.repo-bar__adv-btn.is-open .repo-bar__adv-chevron {
+  transform: rotate(180deg);
+}
+
+.repo-bar__advanced {
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle, var(--surface-chrome));
+}
+
+.repo-bar__advanced-inner {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 7px 20px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.repo-bar__adv-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.repo-bar__adv-tag.is-custom {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.repo-bar__adv-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.repo-bar__num {
+  width: 78px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.repo-bar__num:focus {
+  border-color: var(--accent);
+}
+
+.repo-bar__adv-hint {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
 .repo-bar__cache {
   font-size: 11px;
   color: var(--human);

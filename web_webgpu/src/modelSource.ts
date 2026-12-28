@@ -1,7 +1,75 @@
 export const DEFAULT_HF_HOST = "https://hf-mirror.com";
 export const ALT_HF_HOST = "https://huggingface.co";
-export const DEFAULT_HF_MODEL_ID = "Ellliottt/aigc-detect-paper-small-onnx";
+export const DEFAULT_HF_SMALL_MODEL_ID = "Ellliottt/aigc-detect-paper-small-onnx";
+export const DEFAULT_HF_BASE_MODEL_ID = "Ellliottt/aigc-detect-paper-base-onnx";
+export const DEFAULT_HF_MODEL_ID = DEFAULT_HF_SMALL_MODEL_ID;
 export const DEFAULT_HF_MODEL_URL = `${DEFAULT_HF_HOST}/${DEFAULT_HF_MODEL_ID}`;
+
+export interface ModelCalibrationDefaults {
+  profile: "small" | "base" | "generic";
+  temperature: number;
+  docLogitOffset: number;
+}
+
+export const DEFAULT_CALIBRATION_SMALL: ModelCalibrationDefaults = {
+  profile: "small",
+  temperature: 0.25,
+  docLogitOffset: -0.25,
+};
+
+export const DEFAULT_CALIBRATION_BASE: ModelCalibrationDefaults = {
+  profile: "base",
+  temperature: 0.25,
+  docLogitOffset: -0.3,
+};
+
+export function detectCalibrationDefaults(
+  modelUrlOrRepo: string,
+): ModelCalibrationDefaults {
+  const lower = modelUrlOrRepo.toLowerCase();
+  if (
+    lower.includes("aigc-detect-paper-base") ||
+    /(?:^|[-_/])base(?:[-_/]|$)/.test(lower)
+  ) {
+    return DEFAULT_CALIBRATION_BASE;
+  }
+  if (
+    lower.includes("aigc-detect-paper-small") ||
+    /(?:^|[-_/])small(?:[-_/]|$)/.test(lower)
+  ) {
+    return DEFAULT_CALIBRATION_SMALL;
+  }
+  return {
+    profile: "generic",
+    temperature: DEFAULT_CALIBRATION_SMALL.temperature,
+    docLogitOffset: DEFAULT_CALIBRATION_SMALL.docLogitOffset,
+  };
+}
+
+export interface ModelPreset {
+  id: string;
+  label: string;
+  repoId: string;
+  url: string;
+  calibration: ModelCalibrationDefaults;
+}
+
+export const WEBGPU_MODEL_PRESETS: readonly ModelPreset[] = [
+  {
+    id: "small",
+    label: "Small (135M)",
+    repoId: DEFAULT_HF_SMALL_MODEL_ID,
+    url: `${DEFAULT_HF_HOST}/${DEFAULT_HF_SMALL_MODEL_ID}`,
+    calibration: DEFAULT_CALIBRATION_SMALL,
+  },
+  {
+    id: "base",
+    label: "Base (294M)",
+    repoId: DEFAULT_HF_BASE_MODEL_ID,
+    url: `${DEFAULT_HF_HOST}/${DEFAULT_HF_BASE_MODEL_ID}`,
+    calibration: DEFAULT_CALIBRATION_BASE,
+  },
+];
 
 export type ModelSourceErrorCode =
   | "invalid_repo"

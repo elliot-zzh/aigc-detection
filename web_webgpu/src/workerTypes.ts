@@ -20,8 +20,11 @@ export interface WorkerAnalyzeResult {
   prompt_prefix: string;
   doc_logit: number;
   doc_prob: number;
+  token_mean_logit: number;
   token_mean_prob: number;
+  doc_score_mode: "token_mean_logit" | "doc_head";
   temperature: number;
+  doc_logit_offset: number;
   high_risk_rate: number | null;
   verdict: SummaryStats["verdict"];
   spans: HeatmapSpan[];
@@ -42,6 +45,8 @@ export type WorkerInMessage =
       processedText: string;
       chunkTokens: number;
       contextTokens: number;
+      temperatureOverride?: number | null;
+      docLogitOffsetOverride?: number | null;
     };
 
 export type WorkerOutMessage =

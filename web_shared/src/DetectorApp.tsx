@@ -42,6 +42,17 @@ export function DetectorApp({
   const [repoDraft, setRepoDraft] = useState(
     adapter.webgpu?.modelRepo ?? "",
   );
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [tempDraft, setTempDraft] = useState(
+    adapter.webgpu?.temperature !== undefined
+      ? String(adapter.webgpu.temperature)
+      : "0.25",
+  );
+  const [offsetDraft, setOffsetDraft] = useState(
+    adapter.webgpu?.docLogitOffset !== undefined
+      ? String(adapter.webgpu.docLogitOffset)
+      : "-0.25",
+  );
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [statusStage, setStatusStage] = useState("");
@@ -53,11 +64,59 @@ export function DetectorApp({
   const [metricChoice, setMetricChoice] = useState<MetricChoice>("auto");
   const [isUploadCollapsed, setIsUploadCollapsed] = useState(false);
 
-  const result = useMemo(
-    () =>
-      rawResult ? recomputeAnalysis(rawResult, baseline, metricChoice) : null,
-    [rawResult, baseline, metricChoice],
-  );
+  const result = useMemo(() => {
+    if (!rawResult) return null;
+    const base = recomputeAnalysis(rawResult, baseline, metricChoice);
+    const wg = base.summary.webgpu;
+    const cfg = adapter.webgpu;
+    if (
+      adapter.mode === "webgpu" &&
+      wg &&
+      cfg &&
+      cfg.temperature !== undefined &&
+      cfg.docLogitOffset !== undefined
+    ) {
+      const temp = Math.max(0.05, cfg.temperature);
+      const offset = cfg.docLogitOffset;
+      const logit =
+        wg.doc_score_mode === "doc_head"
+          ? wg.doc_logit
+          : (wg.token_mean_logit ?? wg.doc_logit);
+      const z = Math.max(-40, Math.min(40, (logit - offset) / temp));
+      const docProb = 1 / (1 + Math.exp(-z));
+      const verdict: AnalyzeResponse["summary"]["verdict"] =
+        base.document.n_tokens < 8
+          ? "insufficient_text"
+          : docProb >= 0.65
+            ? "likely_ai"
+            : docProb < 0.4
+              ? "likely_human"
+              : "mixed_or_polished";
+      return {
+        ...base,
+        summary: {
+          ...base.summary,
+          ai_probability: docProb,
+          verdict,
+          webgpu: {
+            ...wg,
+            doc_prob: docProb,
+            temperature: temp,
+            doc_logit_offset: offset,
+          },
+        },
+      };
+    }
+    return base;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    rawResult,
+    baseline,
+    metricChoice,
+    adapter.mode,
+    adapter.webgpu?.temperature,
+    adapter.webgpu?.docLogitOffset,
+  ]);
 
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
@@ -71,6 +130,12 @@ export function DetectorApp({
       setConfigTick((n) => n + 1);
       if (adapter.webgpu) {
         setRepoDraft(adapter.webgpu.modelRepo);
+        if (adapter.webgpu.temperature !== undefined) {
+          setTempDraft(String(adapter.webgpu.temperature));
+        }
+        if (adapter.webgpu.docLogitOffset !== undefined) {
+          setOffsetDraft(String(adapter.webgpu.docLogitOffset));
+        }
       }
     });
   }, [adapter]);
@@ -507,6 +572,48 @@ export function DetectorApp({
         {webgpu && (
           <div className="repo-bar" role="region" aria-label={m.topbar.repoBarLabel}>
             <div className="repo-bar__inner">
+              {webgpu.presets && webgpu.presets.length > 0 && (
+                <div
+                  className="segmented segmented--sm"
+                  role="group"
+                  aria-label={m.topbar.detectionModelLabel}
+                >
+                  {webgpu.presets.map((preset) => {
+                    const isActive =
+                      webgpu.modelRepo === preset.url ||
+                      webgpu.modelRepo.endsWith(`/${preset.repoId}`);
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`segmented__btn ${isActive ? "is-active" : ""}`}
+                        onClick={() => {
+                          if (isActive || isAnalyzing) return;
+                          try {
+                            webgpu.setModelRepo(preset.url);
+                            setRepoDraft(webgpu.modelRepo);
+                            setError(null);
+                            void pollHealth();
+                          } catch (err) {
+                            setError({
+                              status: 400,
+                              message:
+                                err instanceof Error
+                                  ? err.message
+                                  : "Invalid model URL.",
+                            });
+                          }
+                        }}
+                        disabled={isAnalyzing}
+                        aria-pressed={isActive}
+                        title={preset.repoId}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <div className="repo-bar__field">
                 <label htmlFor="hf-model-repo" className="repo-bar__label">
                   {m.topbar.modelUrlLabel}
@@ -587,6 +694,27 @@ export function DetectorApp({
                 <span>{m.topbar.paperPromptPrefix}</span>
               </label>
 
+              {webgpu.setTemperature && webgpu.setDocLogitOffset && (
+                <button
+                  type="button"
+                  className={[
+                    "btn btn--ghost btn--sm repo-bar__adv-btn",
+                    advancedOpen ? "is-open" : "",
+                    webgpu.calibrationOverridden ? "is-modified" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  aria-expanded={advancedOpen}
+                  aria-controls="webgpu-advanced-panel"
+                >
+                  <span>{m.topbar.advanced}</span>
+                  <span className="repo-bar__adv-chevron" aria-hidden="true">
+                    ▾
+                  </span>
+                </button>
+              )}
+
               {isPlaceholderRepo && (
                 <span className="repo-bar__warn">
                   {m.topbar.placeholderRepoWarnPrefix}{" "}
@@ -595,6 +723,131 @@ export function DetectorApp({
                 </span>
               )}
             </div>
+
+            {advancedOpen &&
+              webgpu.setTemperature &&
+              webgpu.setDocLogitOffset && (
+                <div
+                  id="webgpu-advanced-panel"
+                  className="repo-bar__advanced"
+                  role="region"
+                  aria-label={m.topbar.advanced}
+                >
+                  <div className="repo-bar__advanced-inner">
+                    <span
+                      className={[
+                        "repo-bar__adv-tag mono",
+                        webgpu.calibrationOverridden ? "is-custom" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {webgpu.calibrationOverridden
+                        ? m.topbar.calibrationCustom
+                        : m.topbar.calibrationAuto(
+                            webgpu.calibrationProfile === "base"
+                              ? "Base"
+                              : webgpu.calibrationProfile === "small"
+                                ? "Small"
+                                : "Default",
+                          )}
+                    </span>
+
+                    <div className="repo-bar__adv-field">
+                      <label
+                        htmlFor="webgpu-temperature"
+                        className="repo-bar__label"
+                        title={m.topbar.temperatureTitle}
+                      >
+                        {m.topbar.temperatureLabel}
+                      </label>
+                      <input
+                        id="webgpu-temperature"
+                        type="number"
+                        className="repo-bar__num mono"
+                        min={0.05}
+                        max={5}
+                        step={0.01}
+                        value={tempDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setTempDraft(raw);
+                          const num = Number(raw);
+                          if (
+                            raw.trim() !== "" &&
+                            Number.isFinite(num) &&
+                            num >= 0.05 &&
+                            num <= 5
+                          ) {
+                            webgpu.setTemperature?.(num);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (webgpu.temperature !== undefined) {
+                            setTempDraft(String(webgpu.temperature));
+                          }
+                        }}
+                        disabled={isAnalyzing}
+                      />
+                    </div>
+
+                    <div className="repo-bar__adv-field">
+                      <label
+                        htmlFor="webgpu-logit-offset"
+                        className="repo-bar__label"
+                        title={m.topbar.offsetTitle}
+                      >
+                        {m.topbar.offsetLabel}
+                      </label>
+                      <input
+                        id="webgpu-logit-offset"
+                        type="number"
+                        className="repo-bar__num mono"
+                        min={-3}
+                        max={3}
+                        step={0.01}
+                        value={offsetDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setOffsetDraft(raw);
+                          const num = Number(raw);
+                          if (
+                            raw.trim() !== "" &&
+                            Number.isFinite(num) &&
+                            num >= -3 &&
+                            num <= 3
+                          ) {
+                            webgpu.setDocLogitOffset?.(num);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (webgpu.docLogitOffset !== undefined) {
+                            setOffsetDraft(String(webgpu.docLogitOffset));
+                          }
+                        }}
+                        disabled={isAnalyzing}
+                      />
+                    </div>
+
+                    {webgpu.resetCalibration && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => {
+                          webgpu.resetCalibration?.();
+                        }}
+                        disabled={isAnalyzing || !webgpu.calibrationOverridden}
+                      >
+                        {m.topbar.resetCalibration}
+                      </button>
+                    )}
+
+                    <span className="repo-bar__adv-hint">
+                      {m.topbar.calibrationLiveHint}
+                    </span>
+                  </div>
+                </div>
+              )}
           </div>
         )}
       </header>

@@ -9,7 +9,11 @@ import {
 } from "@huggingface/transformers";
 import type { HeatmapSpan, SummaryStats } from "@shared/types";
 import { createPersistentModelCache } from "./modelCache";
-import { parseModelSource, type ParsedModelSource } from "./modelSource";
+import {
+  detectCalibrationDefaults,
+  parseModelSource,
+  type ParsedModelSource,
+} from "./modelSource";
 import {
   formatWorkerMessage,
   type WorkerMsgCode,
@@ -48,6 +52,8 @@ interface WebGPUConfigFile {
   calibration?: {
     temperature?: number;
     doc_threshold?: number;
+    doc_score_mode?: "token_mean_logit" | "doc_head";
+    doc_logit_offset?: number;
     token_scale?: string;
   };
 }
@@ -718,6 +724,7 @@ async function runAnalyze(
       if (end >= contentIds.length) break;
     }
 
+    const logitSums = new Float64Array(contentIds.length);
     const probSums = new Float64Array(contentIds.length);
     const probCounts = new Uint32Array(contentIds.length);
     const docLogits: number[] = [];
@@ -727,8 +734,32 @@ async function runAnalyze(
       throw new StructuredWorkerError("missing_session", {});
     }
 
-    const temperature = Math.max(0.05, config.calibration?.temperature ?? 1.0);
+    const detectedDefaults = detectCalibrationDefaults(modelUrl);
+    const configTemperature = Number.isFinite(config.calibration?.temperature)
+      ? Number(config.calibration?.temperature)
+      : detectedDefaults.temperature;
+    const temperature = Math.max(
+      0.05,
+      msg.temperatureOverride !== null &&
+        msg.temperatureOverride !== undefined &&
+        Number.isFinite(msg.temperatureOverride)
+        ? msg.temperatureOverride
+        : configTemperature,
+    );
     const docThreshold = config.calibration?.doc_threshold ?? 0.5;
+    const configOffset = Number.isFinite(config.calibration?.doc_logit_offset)
+      ? Number(config.calibration?.doc_logit_offset)
+      : detectedDefaults.docLogitOffset;
+    const docLogitOffset =
+      msg.docLogitOffsetOverride !== null &&
+      msg.docLogitOffsetOverride !== undefined &&
+      Number.isFinite(msg.docLogitOffsetOverride)
+        ? msg.docLogitOffsetOverride
+        : configOffset;
+    const docScoreMode: "token_mean_logit" | "doc_head" =
+      config.calibration?.doc_score_mode === "doc_head"
+        ? "doc_head"
+        : "token_mean_logit";
     const deviceLabel = device.toUpperCase();
 
     postStatus(requestId, "scoring", "scoring_chunk", {
@@ -793,7 +824,9 @@ async function runAnalyze(
       for (let j = 0; j < sliceIds.length; j += 1) {
         const tokPos = headIds.length + j;
         if (tokPos < tokArr.length) {
-          probSums[win.start + j] += sigmoid(tokArr[tokPos] / temperature);
+          const tokLogit = tokArr[tokPos];
+          logitSums[win.start + j] += tokLogit;
+          probSums[win.start + j] += sigmoid(tokLogit / temperature);
           probCounts[win.start + j] += 1;
         }
       }
@@ -817,11 +850,24 @@ async function runAnalyze(
       contentTokenProbs.reduce((acc, v) => acc + v, 0) /
       Math.max(contentTokenProbs.length, 1);
 
+    let tokLogitSum = 0;
+    let tokLogitCount = 0;
+    for (let idx = 0; idx < contentIds.length; idx += 1) {
+      if (probCounts[idx] > 0) {
+        tokLogitSum += logitSums[idx] / probCounts[idx];
+        tokLogitCount += 1;
+      }
+    }
+    const tokenMeanLogit = tokLogitCount > 0 ? tokLogitSum / tokLogitCount : 0;
+
     const avgDocLogit =
       docLogits.length > 0
         ? docLogits.reduce((acc, v) => acc + v, 0) / docLogits.length
         : 0;
-    const docProb = sigmoid(avgDocLogit / temperature);
+    const docProb =
+      docScoreMode === "token_mean_logit"
+        ? sigmoid((tokenMeanLogit - docLogitOffset) / temperature)
+        : sigmoid((avgDocLogit - docLogitOffset) / temperature);
 
     const segmented = segmentTextToSpans(processedText);
     const spans = segmented.map(buildEmptyHeatmapSpan);
@@ -855,8 +901,11 @@ async function runAnalyze(
       prompt_prefix: activePrefix.trim(),
       doc_logit: avgDocLogit,
       doc_prob: docProb,
+      token_mean_logit: tokenMeanLogit,
       token_mean_prob: tokenMeanProb,
+      doc_score_mode: docScoreMode,
       temperature,
+      doc_logit_offset: docLogitOffset,
       high_risk_rate: highRiskRate,
       verdict: resolveVerdict(docProb, docThreshold, contentIds.length),
       spans,

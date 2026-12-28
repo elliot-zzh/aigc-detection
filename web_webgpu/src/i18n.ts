@@ -59,6 +59,15 @@ export const ZH_MESSAGES: DetectorMessages = {
       `已通过 ${backend.toUpperCase()} 缓存在本机（共 ${fileCount} 个文件）`,
     clearCache: "清除缓存",
     paperPromptPrefix: "论文提示词前缀",
+    advanced: "高级",
+    temperatureLabel: "温度",
+    temperatureTitle: "作用于平均词元 Logit 与词元概率的 Sigmoid 温度系数（越小越陡峭）。",
+    offsetLabel: "偏移",
+    offsetTitle: "除以温度前减去的 Logit 阈值：sigmoid((logit − offset) / temp)。",
+    resetCalibration: "恢复默认",
+    calibrationAuto: (profile) => `自动 · ${profile}`,
+    calibrationCustom: "自定义",
+    calibrationLiveHint: "整篇概率即时更新；重新检测可同步刷新逐句热力图。",
     placeholderRepoWarnPrefix: "当前为占位仓库 — 上传后请设置",
     placeholderRepoWarnMiddle: "?model=org/repo",
     placeholderRepoWarnSuffix: "或在上方编辑模型地址",
@@ -208,7 +217,7 @@ export const ZH_MESSAGES: DetectorMessages = {
     spanLabel: "句段序号",
     excerptLabel: "原文摘录",
     webgpuFootnote: (model) =>
-      `${model} 通过 ONNX Runtime Web 完全在浏览器本地运行，双输出头同时提供整篇概率与按句聚合的词元概率。`,
+      `${model} 通过 ONNX Runtime Web 完全在浏览器本地运行，整篇概率由正文词元对数几率均值经 sigmoid 聚合得到，并与逐句词元分数一致。`,
     serverFootnote: (model, metric) =>
       `${model} 的 ${metric} 驱动基于 FPR 校准的风险值（<40% = <p80，40–65% = p80–p95，≥65% = ≤5% FPR）。星号（*）表示当前主指标。`,
     lowSeparationBold: "区分度较低",
@@ -228,7 +237,7 @@ export const ZH_MESSAGES: DetectorMessages = {
       "自动清理参考文献、排版标记与模板内容后，执行本地滑动窗口评分。",
     inspectTitle: "结果检视",
     inspectWebgpu:
-      "结合整篇概率与缩略图、正文画布上的逐句词元分数进行定位与核查。",
+      "结合由词元评分聚合的整篇概率与缩略图、正文画布上的逐句分数进行定位与核查。",
     inspectServer: "通过缩略图快速跳转，固定句段以对比平滑值与原始校准指标。",
   },
   verdict: {

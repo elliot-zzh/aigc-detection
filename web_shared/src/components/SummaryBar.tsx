@@ -189,8 +189,13 @@ export function SummaryBar({
               <span className="kpi-block__meta mono">
                 {isWebGPU && summary.webgpu ? (
                   <>
-                    logit {summary.webgpu.doc_logit.toFixed(3)} · temp{" "}
-                    {summary.webgpu.temperature.toFixed(2)}
+                    {summary.webgpu.doc_score_mode === "doc_head"
+                      ? `doc logit ${summary.webgpu.doc_logit.toFixed(3)}`
+                      : `tok logit ${(summary.webgpu.token_mean_logit ?? summary.webgpu.doc_logit).toFixed(3)}`}{" "}
+                    · temp {summary.webgpu.temperature.toFixed(2)}
+                    {summary.webgpu.doc_logit_offset !== undefined
+                      ? ` · off ${summary.webgpu.doc_logit_offset >= 0 ? "+" : ""}${summary.webgpu.doc_logit_offset.toFixed(2)}`
+                      : ""}
                   </>
                 ) : isWeak ? (
                   s.lowSeparationAuroc(

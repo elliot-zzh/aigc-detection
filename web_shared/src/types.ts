@@ -86,8 +86,11 @@ export interface WebGPUSummaryMeta {
   prompt_prefix: string;
   doc_logit: number;
   doc_prob: number;
+  token_mean_logit?: number;
   token_mean_prob: number;
+  doc_score_mode?: "token_mean_logit" | "doc_head";
   temperature: number;
+  doc_logit_offset?: number;
 }
 
 export interface SummaryStats {

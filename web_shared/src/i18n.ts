@@ -30,6 +30,15 @@ export interface DetectorMessages {
     cachedTitle: (backend: string, fileCount: number) => string;
     clearCache: string;
     paperPromptPrefix: string;
+    advanced: string;
+    temperatureLabel: string;
+    temperatureTitle: string;
+    offsetLabel: string;
+    offsetTitle: string;
+    resetCalibration: string;
+    calibrationAuto: (profile: string) => string;
+    calibrationCustom: string;
+    calibrationLiveHint: string;
     placeholderRepoWarnPrefix: string;
     placeholderRepoWarnMiddle: string;
     placeholderRepoWarnSuffix: string;
@@ -215,6 +224,17 @@ export const EN_MESSAGES: DetectorMessages = {
       `Stored locally via ${backend.toUpperCase()} (${fileCount} files)`,
     clearCache: "Clear cache",
     paperPromptPrefix: "Paper prompt prefix",
+    advanced: "Advanced",
+    temperatureLabel: "Temperature",
+    temperatureTitle:
+      "Sigmoid scaling temperature applied to token mean logit and token probabilities (lower = sharper).",
+    offsetLabel: "Offset",
+    offsetTitle:
+      "Logit threshold subtracted before dividing by temperature: sigmoid((logit − offset) / temp).",
+    resetCalibration: "Reset defaults",
+    calibrationAuto: (profile) => `Auto · ${profile}`,
+    calibrationCustom: "Custom",
+    calibrationLiveHint: "Passage score updates live; re-analyze to refresh sentence heatmap.",
     placeholderRepoWarnPrefix: "Placeholder repo — set",
     placeholderRepoWarnMiddle: "?model=org/repo",
     placeholderRepoWarnSuffix: "or edit above after upload",
@@ -365,7 +385,7 @@ export const EN_MESSAGES: DetectorMessages = {
     spanLabel: "Span",
     excerptLabel: "Excerpt",
     webgpuFootnote: (model) =>
-      `${model} runs entirely in-browser via ONNX Runtime Web. Dual outputs expose document probability and sentence-aggregated token probabilities.`,
+      `${model} runs entirely in-browser via ONNX Runtime Web. Passage probability is computed from the mean content token logit via sigmoid, aligned with sentence-level token scores.`,
     serverFootnote: (model, metric) =>
       `${model} ${metric} drives FPR-calibrated risk (<40% = <p80, 40–65% = p80–p95, ≥65% = ≤5% FPR). Asterisk (*) marks active primary metric.`,
     lowSeparationBold: "Low separation",
@@ -385,7 +405,7 @@ export const EN_MESSAGES: DetectorMessages = {
       "Strips references, markup, and boilerplate before running sliding-window local scoring.",
     inspectTitle: "Inspect",
     inspectWebgpu:
-      "Review document probability alongside sentence-level token scores on the minimap and canvas.",
+      "Review token-aggregated passage probability alongside sentence-level scores on the minimap and canvas.",
     inspectServer:
       "Jump via the minimap and pin sentences to compare smoothed and raw calibration metrics.",
   },

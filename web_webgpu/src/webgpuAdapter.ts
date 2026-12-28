@@ -10,6 +10,8 @@ import { extractPdfText } from "./pdf";
 import {
   DEFAULT_HF_MODEL_ID,
   DEFAULT_HF_MODEL_URL,
+  WEBGPU_MODEL_PRESETS,
+  detectCalibrationDefaults,
   parseModelSource,
 } from "./modelSource";
 import {
@@ -123,6 +125,10 @@ export function createWebGPUAdapter(
   getLocale: () => Locale = () => DEFAULT_LOCALE,
 ): DetectorAdapter {
   let modelUrl = getInitialModelUrl();
+  let calibrationDefaults = detectCalibrationDefaults(modelUrl);
+  let temperature = calibrationDefaults.temperature;
+  let docLogitOffset = calibrationDefaults.docLogitOffset;
+  let calibrationOverridden = false;
   let promptEnabled = false;
   let promptUserOverride = false;
   let detectedBackend: "webgpu" | "wasm" = "wasm";
@@ -267,8 +273,11 @@ export function createWebGPUAdapter(
               prompt_prefix: p.prompt_prefix,
               doc_logit: p.doc_logit,
               doc_prob: p.doc_prob,
+              token_mean_logit: p.token_mean_logit,
               token_mean_prob: p.token_mean_prob,
+              doc_score_mode: p.doc_score_mode,
               temperature: p.temperature,
+              doc_logit_offset: p.doc_logit_offset,
             },
           },
           processed_text: req.processedText,
@@ -391,6 +400,7 @@ export function createWebGPUAdapter(
       },
       defaultModelRepo: DEFAULT_HF_MODEL_URL,
       defaultModelUrl: DEFAULT_HF_MODEL_URL,
+      presets: WEBGPU_MODEL_PRESETS,
       setModelRepo: (nextInput: string) => {
         let parsed;
         try {
@@ -401,6 +411,10 @@ export function createWebGPUAdapter(
         const canonical = parsed.canonicalUrl;
         if (canonical !== modelUrl) {
           modelUrl = canonical;
+          calibrationDefaults = detectCalibrationDefaults(canonical);
+          temperature = calibrationDefaults.temperature;
+          docLogitOffset = calibrationDefaults.docLogitOffset;
+          calibrationOverridden = false;
           loadedModelUrl = null;
           lastErrorPayload = null;
           cacheInfo = null;
@@ -414,6 +428,52 @@ export function createWebGPUAdapter(
           persistModelUrl(canonical);
           emit();
         }
+      },
+      get calibrationProfile() {
+        return calibrationDefaults.profile;
+      },
+      get temperature() {
+        return temperature;
+      },
+      get defaultTemperature() {
+        return calibrationDefaults.temperature;
+      },
+      get docLogitOffset() {
+        return docLogitOffset;
+      },
+      get defaultDocLogitOffset() {
+        return calibrationDefaults.docLogitOffset;
+      },
+      get calibrationOverridden() {
+        return calibrationOverridden;
+      },
+      setTemperature: (value: number) => {
+        if (!Number.isFinite(value)) return;
+        const clamped = Math.max(0.05, Math.min(5.0, value));
+        calibrationOverridden =
+          clamped !== calibrationDefaults.temperature ||
+          docLogitOffset !== calibrationDefaults.docLogitOffset;
+        if (clamped !== temperature) {
+          temperature = clamped;
+          emit();
+        }
+      },
+      setDocLogitOffset: (value: number) => {
+        if (!Number.isFinite(value)) return;
+        const clamped = Math.max(-3.0, Math.min(3.0, value));
+        calibrationOverridden =
+          temperature !== calibrationDefaults.temperature ||
+          clamped !== calibrationDefaults.docLogitOffset;
+        if (clamped !== docLogitOffset) {
+          docLogitOffset = clamped;
+          emit();
+        }
+      },
+      resetCalibration: () => {
+        calibrationOverridden = false;
+        temperature = calibrationDefaults.temperature;
+        docLogitOffset = calibrationDefaults.docLogitOffset;
+        emit();
       },
       get promptEnabled() {
         return promptEnabled;
@@ -544,6 +604,8 @@ export function createWebGPUAdapter(
             signal.addEventListener("abort", onAbort, { once: true });
           }
 
+          const shouldSendCalibration =
+            calibrationOverridden || calibrationDefaults.profile !== "generic";
           worker.postMessage({
             type: "analyze",
             requestId,
@@ -553,6 +615,8 @@ export function createWebGPUAdapter(
             processedText: prep.processedText,
             chunkTokens: params.chunkTokens,
             contextTokens: params.contextTokens,
+            temperatureOverride: shouldSendCalibration ? temperature : null,
+            docLogitOffsetOverride: shouldSendCalibration ? docLogitOffset : null,
           });
         });
       } catch (err) {
