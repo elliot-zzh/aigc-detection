@@ -187,7 +187,7 @@ export function SpanInspector({
               <div className="inspector__table-row">
                 <span className="inspector__metric-name">
                   {ins.tokenHeadProb}
-                  <small>{ins.tokenHeadSubtitle}</small>
+                  {ins.tokenHeadSubtitle && <small>{ins.tokenHeadSubtitle}</small>}
                 </span>
                 <span
                   className="mono inspector__num"
@@ -442,18 +442,18 @@ export function SpanInspector({
         </div>
       )}
 
-      <p className="inspector__footnote">
-        {isWebGPU
-          ? ins.webgpuFootnote(displayModel)
-          : ins.serverFootnote(displayModel, metricLabel(primaryMetric))}
-        {primaryBaseline?.weak && (
-          <>
-            {" "}
-            <strong>{ins.lowSeparationBold}</strong>
-            {ins.lowSeparationTail}
-          </>
-        )}
-      </p>
+      {!isWebGPU && (
+        <p className="inspector__footnote">
+          {ins.serverFootnote(displayModel, metricLabel(primaryMetric))}
+          {primaryBaseline?.weak && (
+            <>
+              {" "}
+              <strong>{ins.lowSeparationBold}</strong>
+              {ins.lowSeparationTail}
+            </>
+          )}
+        </p>
+      )}
     </aside>
   );
 }

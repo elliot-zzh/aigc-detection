@@ -29,7 +29,7 @@ export function saveLocale(locale: Locale): void {
 }
 
 export const ZH_MESSAGES: DetectorMessages = {
-  pageTitle: "AIGC Detect — WebGPU 本地检测",
+  pageTitle: "AIGC Detect — WebGPU",
   skipToContent: "跳至正文",
   languageToggleLabel: "界面语言",
   topbar: {
@@ -49,9 +49,8 @@ export const ZH_MESSAGES: DetectorMessages = {
     modelTitle: (model) => `模型：${model}`,
     repoBarLabel: "WebGPU 模型配置",
     modelUrlLabel: "模型地址",
-    modelUrlPlaceholder: `https://hf-mirror.com/org/repo（或 https://huggingface.co/org/repo）…`,
-    modelUrlTitle:
-      "默认使用国内镜像 https://hf-mirror.com；支持填写 org/repo、https://huggingface.co/org/repo 或其他自定义镜像地址。",
+    modelUrlPlaceholder: `${DEFAULT_HF_HOST}/org/repo`,
+    modelUrlTitle: "org/repo 或完整模型地址",
     apply: "应用",
     reset: "重置",
     cachedLabel: (size) => `已缓存（${size}）`,
@@ -61,13 +60,13 @@ export const ZH_MESSAGES: DetectorMessages = {
     paperPromptPrefix: "论文提示词前缀",
     advanced: "高级",
     temperatureLabel: "温度",
-    temperatureTitle: "作用于平均词元 Logit 与词元概率的 Sigmoid 温度系数（越小越陡峭）。",
+    temperatureTitle: "",
     offsetLabel: "偏移",
-    offsetTitle: "除以温度前减去的 Logit 阈值：sigmoid((logit − offset) / temp)。",
+    offsetTitle: "",
     resetCalibration: "恢复默认",
     calibrationAuto: (profile) => `自动 · ${profile}`,
     calibrationCustom: "自定义",
-    calibrationLiveHint: "整篇概率即时更新；重新检测可同步刷新逐句热力图。",
+    calibrationLiveHint: "",
     placeholderRepoWarnPrefix: "当前为占位仓库 — 上传后请设置",
     placeholderRepoWarnMiddle: "?model=org/repo",
     placeholderRepoWarnSuffix: "或在上方编辑模型地址",
@@ -97,9 +96,8 @@ export const ZH_MESSAGES: DetectorMessages = {
     dropPromptPrefix: "拖放文件至此，或",
     dropPromptStrong: "点击浏览",
     documentTextLabel: "文档正文",
-    pastePlaceholder:
-      "在此粘贴中文或英文学术正文（按 Ctrl/Cmd + Enter 开始检测）…",
-    pasteNote: "支持纯文本、Markdown、LaTeX 与 Typst 片段。",
+    pastePlaceholder: "粘贴文本（Ctrl/Cmd + Enter）…",
+    pasteNote: "",
     charCount: (formattedCount) => `${formattedCount} 字符`,
     preprocessLabel: "预处理",
     preprocessAuto: "自动",
@@ -112,11 +110,10 @@ export const ZH_MESSAGES: DetectorMessages = {
     metricLabel: "指标",
     metricAuto: "自动",
     chunkLabel: "分块",
-    chunkWebgpuTooltip: "双向编码器单窗口最大词元数（模型上限 2048）",
+    chunkWebgpuTooltip: "",
     overlapLabel: "重叠",
     contextLabel: "上下文",
-    overlapWebgpuTooltip:
-      "相邻窗口共享的词元数；重叠部分将在两个窗口中分别评分后取平均（步长 = 分块 − 重叠）",
+    overlapWebgpuTooltip: "",
     cancel: "取消",
     btnModelLoading: "模型加载中…",
     btnConnecting: "连接中…",
@@ -199,7 +196,7 @@ export const ZH_MESSAGES: DetectorMessages = {
     pinnedTag: (index) => `已固定 #${index}`,
     clearPin: "取消固定",
     hoverTag: (index) => `悬停 #${index}`,
-    emptyHint: "悬停正文句段或缩略图色块可查看详情，点击可固定当前句段。",
+    emptyHint: "悬停或点击句段。",
     proseSpans: "正文句段",
     highRiskCount: "高风险 ≥65%",
     previewingHint: (previewIdx, pinnedIdx) =>
@@ -211,13 +208,12 @@ export const ZH_MESSAGES: DetectorMessages = {
     rawHeader: "原始值",
     smoothShortHeader: "平滑值",
     tokenHeadProb: "词元头概率",
-    tokenHeadSubtitle: "ONNX token_logits 经 sigmoid 映射",
+    tokenHeadSubtitle: "",
     tokensLabel: "词元数",
     rangeLabel: "字符区间",
     spanLabel: "句段序号",
     excerptLabel: "原文摘录",
-    webgpuFootnote: (model) =>
-      `${model} 通过 ONNX Runtime Web 完全在浏览器本地运行，整篇概率由正文词元对数几率均值经 sigmoid 聚合得到，并与逐句词元分数一致。`,
+    webgpuFootnote: () => "",
     serverFootnote: (model, metric) =>
       `${model} 的 ${metric} 驱动基于 FPR 校准的风险值（<40% = <p80，40–65% = p80–p95，≥65% = ≤5% FPR）。星号（*）表示当前主指标。`,
     lowSeparationBold: "区分度较低",
@@ -254,9 +250,8 @@ export const ZH_MESSAGES: DetectorMessages = {
     neutral: "中性",
   },
   webgpu: {
-    subtitle: "WebGPU 本地",
-    fileNote:
-      "通过 ONNX Runtime Web 在浏览器本地运行（支持 WebGPU 或 WASM 回退），模型权重将持久缓存至本机。支持文本型 PDF（不含 OCR）、DOCX、TXT、Markdown、LaTeX 与 Typst 文件。",
+    subtitle: "WebGPU",
+    fileNote: "",
   },
 };
 

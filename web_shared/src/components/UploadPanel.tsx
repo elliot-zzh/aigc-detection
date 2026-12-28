@@ -442,7 +442,9 @@ export function UploadPanel({
             rows={6}
           />
           <div className="paste-area__footer">
-            <span className="upload-panel__note">{t.pasteNote}</span>
+            <span className="upload-panel__note">
+              {modeKind === "webgpu" ? "" : t.pasteNote}
+            </span>
             <span className="mono paste-area__count">
               {t.charCount(pastedText.length.toLocaleString(intlLocale))}
             </span>

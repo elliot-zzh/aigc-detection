@@ -215,8 +215,7 @@ export const EN_MESSAGES: DetectorMessages = {
     repoBarLabel: "WebGPU model configuration",
     modelUrlLabel: "Model URL",
     modelUrlPlaceholder: "https://hf-mirror.com/org/repo (or https://huggingface.co/org/repo)…",
-    modelUrlTitle:
-      "Defaults to mirror https://hf-mirror.com. Accepts org/repo, https://huggingface.co/org/repo, or any custom mirror URL.",
+    modelUrlTitle: "org/repo or full model URL",
     apply: "Apply",
     reset: "Reset",
     cachedLabel: (size) => `Cached (${size})`,
@@ -226,15 +225,13 @@ export const EN_MESSAGES: DetectorMessages = {
     paperPromptPrefix: "Paper prompt prefix",
     advanced: "Advanced",
     temperatureLabel: "Temperature",
-    temperatureTitle:
-      "Sigmoid scaling temperature applied to token mean logit and token probabilities (lower = sharper).",
+    temperatureTitle: "",
     offsetLabel: "Offset",
-    offsetTitle:
-      "Logit threshold subtracted before dividing by temperature: sigmoid((logit − offset) / temp).",
+    offsetTitle: "",
     resetCalibration: "Reset defaults",
     calibrationAuto: (profile) => `Auto · ${profile}`,
     calibrationCustom: "Custom",
-    calibrationLiveHint: "Passage score updates live; re-analyze to refresh sentence heatmap.",
+    calibrationLiveHint: "",
     placeholderRepoWarnPrefix: "Placeholder repo — set",
     placeholderRepoWarnMiddle: "?model=org/repo",
     placeholderRepoWarnSuffix: "or edit above after upload",
@@ -279,12 +276,10 @@ export const EN_MESSAGES: DetectorMessages = {
     metricLabel: "Metric",
     metricAuto: "Auto",
     chunkLabel: "Chunk",
-    chunkWebgpuTooltip:
-      "Max tokens per bidirectional encoder window (up to model max 2048)",
+    chunkWebgpuTooltip: "",
     overlapLabel: "Overlap",
     contextLabel: "Context",
-    overlapWebgpuTooltip:
-      "Shared tokens between adjacent windows; overlapping tokens are scored in both windows and averaged (step = window − overlap)",
+    overlapWebgpuTooltip: "",
     cancel: "Cancel",
     btnModelLoading: "Model Loading…",
     btnConnecting: "Connecting…",
@@ -379,13 +374,12 @@ export const EN_MESSAGES: DetectorMessages = {
     rawHeader: "Raw",
     smoothShortHeader: "Smooth",
     tokenHeadProb: "Token Head Prob",
-    tokenHeadSubtitle: "Direct ONNX token_logits sigmoid",
+    tokenHeadSubtitle: "",
     tokensLabel: "Tokens",
     rangeLabel: "Range",
     spanLabel: "Span",
     excerptLabel: "Excerpt",
-    webgpuFootnote: (model) =>
-      `${model} runs entirely in-browser via ONNX Runtime Web. Passage probability is computed from the mean content token logit via sigmoid, aligned with sentence-level token scores.`,
+    webgpuFootnote: () => "",
     serverFootnote: (model, metric) =>
       `${model} ${metric} drives FPR-calibrated risk (<40% = <p80, 40–65% = p80–p95, ≥65% = ≤5% FPR). Asterisk (*) marks active primary metric.`,
     lowSeparationBold: "Low separation",
@@ -423,8 +417,7 @@ export const EN_MESSAGES: DetectorMessages = {
     neutral: "Neutral",
   },
   webgpu: {
-    subtitle: "WebGPU Local",
-    fileNote:
-      "Runs locally in your browser with ONNX Runtime Web (WebGPU or WASM fallback). Model weights are cached persistently on this device. Supports text-based PDF (OCR excluded), DOCX, TXT, Markdown, LaTeX, and Typst files.",
+    subtitle: "WebGPU",
+    fileNote: "",
   },
 };

@@ -841,10 +841,6 @@ export function DetectorApp({
                         {m.topbar.resetCalibration}
                       </button>
                     )}
-
-                    <span className="repo-bar__adv-hint">
-                      {m.topbar.calibrationLiveHint}
-                    </span>
                   </div>
                 </div>
               )}
@@ -951,31 +947,20 @@ export function DetectorApp({
             </div>
           </>
         ) : (
-          !isAnalyzing && (
+          !isAnalyzing &&
+          adapter.mode !== "webgpu" && (
             <section className="empty-guide" aria-label={m.emptyGuide.sectionLabel}>
               <div className="empty-guide__item">
                 <h3>{m.emptyGuide.inputTitle}</h3>
-                <p>
-                  {adapter.mode === "webgpu"
-                    ? m.emptyGuide.inputWebgpu
-                    : m.emptyGuide.inputServer}
-                </p>
+                <p>{m.emptyGuide.inputServer}</p>
               </div>
               <div className="empty-guide__item">
                 <h3>{m.emptyGuide.processTitle}</h3>
-                <p>
-                  {adapter.mode === "webgpu"
-                    ? m.emptyGuide.processWebgpu
-                    : m.emptyGuide.processServer}
-                </p>
+                <p>{m.emptyGuide.processServer}</p>
               </div>
               <div className="empty-guide__item">
                 <h3>{m.emptyGuide.inspectTitle}</h3>
-                <p>
-                  {adapter.mode === "webgpu"
-                    ? m.emptyGuide.inspectWebgpu
-                    : m.emptyGuide.inspectServer}
-                </p>
+                <p>{m.emptyGuide.inspectServer}</p>
               </div>
             </section>
           )
