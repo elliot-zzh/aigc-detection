@@ -8,7 +8,7 @@ Licensed under the [Apache License, Version 2.0](LICENSE).
 
 | Directory | Description |
 |---|---|
-| `aigc_detect/` | Core Python package and `aigc-detect` CLI (offline `local_files_only=True` HF Transformers scorer, preprocessing, document extraction, FastAPI backend). |
+| `aigc_detect/` | Core Python package and `aigc-detect` CLI (offline `local_files_only=True` HF Transformers scorer, preprocessing, document extraction, dataset-free `data_prep/` pipeline, FastAPI backend). |
 | `web/` | Local detector frontend (`React` + `Vite` + `TypeScript`, port `5173`, proxies backend `18420`). |
 | `web_shared/` | Shared UI components, heatmapping, and adapter interfaces used by `web/` and `web_webgpu/`. |
 | `web_webgpu/` | Standalone client-side browser detector powered by WebGPU/WASM ONNX Runtime Web (zero backend required). |
@@ -59,6 +59,28 @@ To deploy the standalone browser app on Netlify:
 - **Build command**: `pnpm build`
 - **Publish directory**: `dist`
 - Cross-origin isolation (`COOP`/`COEP`) headers and `/pdfjs/*` `CORP` headers are configured in `web_webgpu/netlify.toml`.
+
+## Data Preparation Pipeline (No Datasets Bundled)
+
+This repository does **not** distribute training or evaluation datasets. Use the portable, offline `aigc_detect.data_prep` pipeline (`python -m aigc_detect.data_prep`) to prepare your own corpora for auditing, calibration, and distillation:
+
+```bash
+# Ingest a directory of PDF/DOCX/MD/TEX/TYP/TXT files into a manifest + cleaned texts
+.venv/bin/python -m aigc_detect.data_prep ingest \
+  --input-dir path/to/raw_docs --output-dir path/to/prepared --label 0 --genre paper
+
+# Merge multiple manifests
+.venv/bin/python -m aigc_detect.data_prep merge \
+  --inputs path/to/a/manifest.jsonl path/to/b/manifest.jsonl --output path/to/merged.jsonl
+
+# Audit encoding anomalies, boilerplate, and cross-document near-duplicates
+.venv/bin/python -m aigc_detect.data_prep audit \
+  --manifest path/to/merged.jsonl --md-out path/to/audit.md
+
+# Build leak-free group-stratified splits & train-only distillation calibration
+.venv/bin/python -m aigc_detect.data_prep prepare-distill \
+  --summary path/to/doc_summary.jsonl --docs-dir path/to/docs_npz --output-dir path/to/distill_out
+```
 
 ## `<1B` Dual-Signal Fine-Tuning
 

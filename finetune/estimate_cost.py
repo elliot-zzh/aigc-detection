@@ -10,12 +10,12 @@ Modern candidates (evaluated at `seq_len=2048`, `bf16`):
 Legacy comparison:
 - `BAAI/bge-m3` (568M XLM-R, 24L, H=1024, FFN=4096, A=16, V=250,002, ~1.5x CJK fertility)
 
-Hardware & budgets:
-- NVIDIA A100 80GB (30h budget, ~312 TFLOPS bf16 peak, ~$2.00/hr typical cloud)
-- NVIDIA L4 24GB (100h budget, ~121 TFLOPS bf16 peak, ~$0.65/hr typical cloud)
+Hardware:
+- NVIDIA A100 80GB (~312 TFLOPS bf16 peak, ~$2.00/hr typical cloud)
+- NVIDIA L4 24GB (~121 TFLOPS bf16 peak, ~$0.65/hr typical cloud)
 
 Base paper corpus token counts (in Qwen-equivalent tokens before backbone fertility multiplier):
-- 134 papers ≈ 737k Qwen tokens
+- 500 papers ≈ 2.75M Qwen tokens
 - 1,000 papers ≈ 5.5M Qwen tokens
 - 10,000 papers ≈ 55.0M Qwen tokens
 """
@@ -25,7 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Optional
 
 
 @dataclass(frozen=True)
@@ -53,8 +53,8 @@ class GpuSpec:
     vram_gb: float
     bf16_tflops_peak: float
     mfu: float
-    budget_hours: float
     usd_per_hour: float
+    budget_hours: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -143,7 +143,6 @@ GPUS: tuple[GpuSpec, ...] = (
         vram_gb=80.0,
         bf16_tflops_peak=312.0,
         mfu=0.38,
-        budget_hours=30.0,
         usd_per_hour=2.00,
     ),
     GpuSpec(
@@ -151,13 +150,12 @@ GPUS: tuple[GpuSpec, ...] = (
         vram_gb=24.0,
         bf16_tflops_peak=121.0,
         mfu=0.32,
-        budget_hours=100.0,
         usd_per_hour=0.65,
     ),
 )
 
 CORPORA: tuple[CorpusSpec, ...] = (
-    CorpusSpec(label="134 papers", n_papers=134, base_qwen_tokens=737_000, ft_epochs=5, mntp_epochs=1),
+    CorpusSpec(label="500 papers", n_papers=500, base_qwen_tokens=2_750_000, ft_epochs=5, mntp_epochs=1),
     CorpusSpec(label="1,000 papers", n_papers=1_000, base_qwen_tokens=5_500_000, ft_epochs=5, mntp_epochs=1),
     CorpusSpec(label="10,000 papers", n_papers=10_000, base_qwen_tokens=55_000_000, ft_epochs=3, mntp_epochs=1),
 )
@@ -256,6 +254,7 @@ def compute_estimate(
     method: str,
     grad_ckpt: bool,
     stage: str = "finetune",
+    budget_hours: Optional[float] = None,
 ) -> dict[str, Any]:
     """Compute FLOPs, VRAM, throughput, runtime, and cloud cost for `stage` ('finetune' | 'mntp')."""
     is_mntp = stage == "mntp"
@@ -278,7 +277,16 @@ def compute_estimate(
     runtime_sec = (total_train_tokens / tok_per_sec) * 1.15
     runtime_hours = runtime_sec / 3600.0
     cost_usd = runtime_hours * gpu.usd_per_hour
-    budget_pct = (runtime_hours / gpu.budget_hours) * 100.0
+
+    eff_budget = budget_hours if budget_hours is not None else gpu.budget_hours
+    if eff_budget is not None:
+        if eff_budget <= 0:
+            raise ValueError(f"budget_hours must be positive, got {eff_budget}.")
+        budget_pct: Optional[float] = round((runtime_hours / eff_budget) * 100.0, 2)
+        fits_budget: Optional[bool] = runtime_hours <= eff_budget
+    else:
+        budget_pct = None
+        fits_budget = None
 
     return {
         "backbone": spec.name,
@@ -305,12 +313,15 @@ def compute_estimate(
         "runtime_min": round(runtime_sec / 60.0, 2),
         "runtime_hours": round(runtime_hours, 4),
         "cost_usd": round(cost_usd, 3),
-        "budget_pct": round(budget_pct, 2),
-        "fits_budget": runtime_hours <= gpu.budget_hours,
+        "budget_pct": budget_pct,
+        "fits_budget": fits_budget,
     }
 
 
-def generate_all_estimates() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def generate_all_estimates(
+    *,
+    budget_hours: Optional[float] = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return `(finetune_rows, llm2vec_mntp_plus_ft_rows)` at `seq_len=2048`."""
     ft_rows: list[dict[str, Any]] = []
     combined_rows: list[dict[str, Any]] = []
@@ -320,13 +331,39 @@ def generate_all_estimates() -> tuple[list[dict[str, Any]], list[dict[str, Any]]
             for method in ("full", "lora"):
                 grad_ckpt = True  # Recommended default at seq_len=2048 (especially L4 24GB).
                 for corpus in CORPORA:
-                    ft = compute_estimate(spec, gpu, corpus, method=method, grad_ckpt=grad_ckpt, stage="finetune")
+                    ft = compute_estimate(
+                        spec,
+                        gpu,
+                        corpus,
+                        method=method,
+                        grad_ckpt=grad_ckpt,
+                        stage="finetune",
+                        budget_hours=budget_hours,
+                    )
                     ft_rows.append(ft)
                     if spec.supports_mntp:
-                        mntp = compute_estimate(spec, gpu, corpus, method=method, grad_ckpt=grad_ckpt, stage="mntp")
+                        mntp = compute_estimate(
+                            spec,
+                            gpu,
+                            corpus,
+                            method=method,
+                            grad_ckpt=grad_ckpt,
+                            stage="mntp",
+                            budget_hours=budget_hours,
+                        )
                         tot_hours = ft["runtime_hours"] + mntp["runtime_hours"]
                         tot_cost = ft["cost_usd"] + mntp["cost_usd"]
-                        budget_pct = (tot_hours / gpu.budget_hours) * 100.0
+                        eff_budget = budget_hours if budget_hours is not None else gpu.budget_hours
+                        if eff_budget is not None:
+                            if eff_budget <= 0:
+                                raise ValueError(f"budget_hours must be positive, got {eff_budget}.")
+                            comb_budget_pct: Optional[float] = round((tot_hours / eff_budget) * 100.0, 2)
+                            comb_fits_budget: Optional[bool] = tot_hours <= eff_budget
+                            comb_fits = bool(mntp["fits_vram"] and ft["fits_vram"] and comb_fits_budget)
+                        else:
+                            comb_budget_pct = None
+                            comb_fits_budget = None
+                            comb_fits = bool(mntp["fits_vram"] and ft["fits_vram"])
                         combined_rows.append(
                             {
                                 "backbone": spec.name,
@@ -343,8 +380,9 @@ def generate_all_estimates() -> tuple[list[dict[str, Any]], list[dict[str, Any]]
                                 "total_hours": round(tot_hours, 4),
                                 "total_min": round(tot_hours * 60.0, 2),
                                 "total_cost_usd": round(tot_cost, 3),
-                                "budget_pct": round(budget_pct, 2),
-                                "fits": bool(mntp["fits_vram"] and ft["fits_vram"] and tot_hours <= gpu.budget_hours),
+                                "budget_pct": comb_budget_pct,
+                                "fits_budget": comb_fits_budget,
+                                "fits": comb_fits,
                             }
                         )
     return ft_rows, combined_rows
@@ -357,49 +395,100 @@ def _fmt_time(minutes: float) -> str:
 def format_markdown_tables(
     ft_rows: list[dict[str, Any]],
     combined_rows: list[dict[str, Any]],
+    *,
+    show_budget: Optional[bool] = None,
 ) -> str:
-    lines = [
-        "## Direct Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)",
-        "",
-        "| Backbone | Fert. | GPU | Method | MB | VRAM (GB) | tok/s | Corpus (ep) | Time | Est. Cost | % Budget | Fit |",
-        "|---|---:|---|---|---:|---:|---:|---|---:|---:|---:|:---:|",
-    ]
-    for r in ft_rows:
-        fit_str = "YES" if (r["fits_vram"] and r["fits_budget"]) else ("OOM" if not r["fits_vram"] else "OVER")
-        lines.append(
-            f"| {r['backbone']} | {r['cjk_fertility']:.2f}x | {r['gpu']} | {r['method']} | {r['micro_batch']} | "
-            f"{r['vram_gb']:.1f} | {r['tok_per_sec']:,} | {r['n_papers']:,}p ({r['epochs']}ep) | "
-            f"{_fmt_time(r['runtime_min'])} | ${r['cost_usd']:.2f} | {r['budget_pct']:.2f}% | {fit_str} |"
+    include_budget = (
+        show_budget
+        if show_budget is not None
+        else (
+            any(r.get("budget_pct") is not None for r in ft_rows)
+            or any(c.get("budget_pct") is not None for c in combined_rows)
         )
+    )
 
-    lines.extend([
-        "",
-        "## LLM2Vec Two-Stage: MNTP Warmup (1ep) + Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)",
-        "",
-        "| Backbone | GPU | Method | Corpus | MNTP (1ep) | MNTP VRAM | FT | Total Time | Est. Cost | % Budget | Fit |",
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|:---:|",
-    ])
-    for c in combined_rows:
-        fit_str = "YES" if c["fits"] else "OVER/OOM"
-        lines.append(
-            f"| {c['backbone']} | {c['gpu']} | {c['method']} | {c['corpus']} | "
-            f"{_fmt_time(c['mntp_min'])} | {c['mntp_vram_gb']:.1f}G | {_fmt_time(c['ft_min'])} | "
-            f"{_fmt_time(c['total_min'])} | ${c['total_cost_usd']:.2f} | {c['budget_pct']:.2f}% | {fit_str} |"
-        )
+    if include_budget:
+        lines = [
+            "## Direct Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)",
+            "",
+            "| Backbone | Fert. | GPU | Method | MB | VRAM (GB) | tok/s | Corpus (ep) | Time | Est. Cost | % Budget | Fit |",
+            "|---|---:|---|---|---:|---:|---:|---|---:|---:|---:|:---:|",
+        ]
+        for r in ft_rows:
+            fits_budget = True if r["fits_budget"] is None else bool(r["fits_budget"])
+            fit_str = "YES" if (r["fits_vram"] and fits_budget) else ("OOM" if not r["fits_vram"] else "OVER")
+            pct_str = f"{r['budget_pct']:.2f}%" if r["budget_pct"] is not None else "n/a"
+            lines.append(
+                f"| {r['backbone']} | {r['cjk_fertility']:.2f}x | {r['gpu']} | {r['method']} | {r['micro_batch']} | "
+                f"{r['vram_gb']:.1f} | {r['tok_per_sec']:,} | {r['n_papers']:,}p ({r['epochs']}ep) | "
+                f"{_fmt_time(r['runtime_min'])} | ${r['cost_usd']:.2f} | {pct_str} | {fit_str} |"
+            )
+
+        lines.extend([
+            "",
+            "## LLM2Vec Two-Stage: MNTP Warmup (1ep) + Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)",
+            "",
+            "| Backbone | GPU | Method | Corpus | MNTP (1ep) | MNTP VRAM | FT | Total Time | Est. Cost | % Budget | Fit |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|:---:|",
+        ])
+        for c in combined_rows:
+            fit_str = "YES" if c["fits"] else "OVER/OOM"
+            pct_str = f"{c['budget_pct']:.2f}%" if c["budget_pct"] is not None else "n/a"
+            lines.append(
+                f"| {c['backbone']} | {c['gpu']} | {c['method']} | {c['corpus']} | "
+                f"{_fmt_time(c['mntp_min'])} | {c['mntp_vram_gb']:.1f}G | {_fmt_time(c['ft_min'])} | "
+                f"{_fmt_time(c['total_min'])} | ${c['total_cost_usd']:.2f} | {pct_str} | {fit_str} |"
+            )
+    else:
+        lines = [
+            "## Direct Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)",
+            "",
+            "| Backbone | Fert. | GPU | Method | MB | VRAM (GB) | tok/s | Corpus (ep) | Time | Est. Cost | Fit |",
+            "|---|---:|---|---|---:|---:|---:|---|---:|---:|:---:|",
+        ]
+        for r in ft_rows:
+            fit_str = "YES" if r["fits_vram"] else "OOM"
+            lines.append(
+                f"| {r['backbone']} | {r['cjk_fertility']:.2f}x | {r['gpu']} | {r['method']} | {r['micro_batch']} | "
+                f"{r['vram_gb']:.1f} | {r['tok_per_sec']:,} | {r['n_papers']:,}p ({r['epochs']}ep) | "
+                f"{_fmt_time(r['runtime_min'])} | ${r['cost_usd']:.2f} | {fit_str} |"
+            )
+
+        lines.extend([
+            "",
+            "## LLM2Vec Two-Stage: MNTP Warmup (1ep) + Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)",
+            "",
+            "| Backbone | GPU | Method | Corpus | MNTP (1ep) | MNTP VRAM | FT | Total Time | Est. Cost | Fit |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|:---:|",
+        ])
+        for c in combined_rows:
+            fit_str = "YES" if c["fits"] else "OOM"
+            lines.append(
+                f"| {c['backbone']} | {c['gpu']} | {c['method']} | {c['corpus']} | "
+                f"{_fmt_time(c['mntp_min'])} | {c['mntp_vram_gb']:.1f}G | {_fmt_time(c['ft_min'])} | "
+                f"{_fmt_time(c['total_min'])} | ${c['total_cost_usd']:.2f} | {fit_str} |"
+            )
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Estimate 2048-ctx FLOPs, VRAM, runtime, and cost for <1B models.")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of markdown tables.")
+    p.add_argument(
+        "--budget-hours",
+        type=float,
+        default=None,
+        help="Optional GPU time budget in hours (adds %% Budget and budget fit checks).",
+    )
     args = p.parse_args(argv)
 
-    ft_rows, combined_rows = generate_all_estimates()
+    ft_rows, combined_rows = generate_all_estimates(budget_hours=args.budget_hours)
     if args.json:
         print(
             json.dumps(
                 {
                     "seq_len": 2048,
+                    "budget_hours": args.budget_hours,
                     "backbones": [asdict(b) for b in BACKBONES],
                     "gpus": [asdict(g) for g in GPUS],
                     "finetune_rows": ft_rows,
@@ -410,12 +499,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    budget_note = f" {args.budget_hours:g}h budget;" if args.budget_hours is not None else ""
     print("# Modern `<1B` & LLM2Vec Cost Estimates (`seq_len=2048`, `bf16`)\n")
     print(
-        "Assumptions: A100 80GB = 312 TFLOPS bf16, 38% MFU, $2.00/hr, 30h budget; "
-        "L4 24GB = 121 TFLOPS bf16, 32% MFU, $0.65/hr, 100h budget; +15% eval/checkpoint overhead.\n"
+        f"Assumptions: A100 80GB = 312 TFLOPS bf16, 38% MFU, $2.00/hr; "
+        f"L4 24GB = 121 TFLOPS bf16, 32% MFU, $0.65/hr;{budget_note} +15% eval/checkpoint overhead.\n"
     )
-    print(format_markdown_tables(ft_rows, combined_rows))
+    print(format_markdown_tables(ft_rows, combined_rows, show_budget=(args.budget_hours is not None)))
     return 0
 
 

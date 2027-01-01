@@ -64,6 +64,12 @@ $$\mathcal{L} = w_{\text{doc}}\mathcal{L}_{\text{doc}} + w_{\text{teacher}}\math
 - `finetune/estimate_cost.py` — 2048-ctx FLOPs, VRAM, throughput, and cloud cost estimator.
 - `finetune/smoke_test.py` — Strictly offline CPU smoke tests (tiny `ModernBertConfig`, tiny `Qwen3Config` bidirectionality proof, MNTP Stage-1, and 2048-ctx chunking).
 
+## Data Preparation
+
+Prepare and audit labeled corpora offline using `python -m aigc_detect.data_prep` (`ingest`, `merge`, `audit`, `prepare-distill`).
+
+> **No datasets included**: This repository does not distribute any training, validation, or benchmark datasets. Supply your own local JSONL manifests, teacher score files, and optional human-label bundles at runtime.
+
 ## Workflows
 
 ### A. Modern Encoder (`mmBERT-base`, single-stage)
@@ -127,79 +133,79 @@ $$\mathcal{L} = w_{\text{doc}}\mathcal{L}_{\text{doc}} + w_{\text{teacher}}\math
 
 ## Compute, VRAM & Cost Estimates (`seq_len=2048`, `bf16`)
 
-Generated verbatim by `.venv/bin/python finetune/estimate_cost.py`:
+Generated verbatim by `.venv/bin/python finetune/estimate_cost.py` (pass `--budget-hours <H>` to include `% Budget` and budget fit columns):
 
-Assumptions: A100 80GB = 312 TFLOPS `bf16`, 38% MFU, \$2.00/hr, **30h budget**; L4 24GB = 121 TFLOPS `bf16`, 32% MFU, \$0.65/hr, **100h budget**; +15% eval/checkpoint overhead. Base paper corpus sizes in Qwen-equivalent tokens: 134p ≈ 737k, 1,000p ≈ 5.5M, 10,000p ≈ 55.0M (multiplied by each backbone's CJK fertility).
+Assumptions: A100 80GB = 312 TFLOPS bf16, 38% MFU, $2.00/hr; L4 24GB = 121 TFLOPS bf16, 32% MFU, $0.65/hr; +15% eval/checkpoint overhead. Base paper corpus sizes in Qwen-equivalent tokens: 500p ≈ 2.75M, 1,000p ≈ 5.5M, 10,000p ≈ 55.0M (multiplied by each backbone's CJK fertility).
 
 ### Direct Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)
 
-| Backbone | Fert. | GPU | Method | MB | VRAM (GB) | tok/s | Corpus (ep) | Time | Est. Cost | % Budget | Fit |
-|---|---:|---|---|---:|---:|---:|---|---:|---:|---:|:---:|
-| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | full | 16 | 9.9 | 108,695 | 134p (5ep) | 0.8m | \$0.03 | 0.04% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | full | 16 | 9.9 | 108,695 | 1,000p (5ep) | 5.6m | \$0.19 | 0.31% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | full | 16 | 9.9 | 108,695 | 10,000p (3ep) | 33.5m | \$1.11 | 1.86% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | lora | 16 | 5.4 | 129,786 | 134p (5ep) | 0.6m | \$0.02 | 0.03% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | lora | 16 | 5.4 | 129,786 | 1,000p (5ep) | 4.7m | \$0.16 | 0.26% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | lora | 16 | 5.4 | 129,786 | 10,000p (3ep) | 28.0m | \$0.93 | 1.56% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | full | 16 | 9.9 | 35,498 | 134p (5ep) | 2.3m | \$0.03 | 0.04% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | full | 16 | 9.9 | 35,498 | 1,000p (5ep) | 17.1m | \$0.18 | 0.28% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | full | 16 | 9.9 | 35,498 | 10,000p (3ep) | 1.71h | \$1.11 | 1.71% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | lora | 16 | 5.4 | 42,386 | 134p (5ep) | 1.9m | \$0.02 | 0.03% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | lora | 16 | 5.4 | 42,386 | 1,000p (5ep) | 14.3m | \$0.15 | 0.24% | YES |
-| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | lora | 16 | 5.4 | 42,386 | 10,000p (3ep) | 1.43h | \$0.93 | 1.43% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | full | 16 | 5.6 | 271,070 | 134p (5ep) | 0.3m | \$0.01 | 0.02% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | full | 16 | 5.6 | 271,070 | 1,000p (5ep) | 2.2m | \$0.07 | 0.12% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | full | 16 | 5.6 | 271,070 | 10,000p (3ep) | 13.4m | \$0.45 | 0.75% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | lora | 16 | 3.5 | 323,666 | 134p (5ep) | 0.2m | \$0.01 | 0.01% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | lora | 16 | 3.5 | 323,666 | 1,000p (5ep) | 1.9m | \$0.06 | 0.10% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | lora | 16 | 3.5 | 323,666 | 10,000p (3ep) | 11.2m | \$0.38 | 0.62% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | full | 16 | 5.6 | 88,528 | 134p (5ep) | 0.9m | \$0.01 | 0.02% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | full | 16 | 5.6 | 88,528 | 1,000p (5ep) | 6.8m | \$0.07 | 0.11% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | full | 16 | 5.6 | 88,528 | 10,000p (3ep) | 41.1m | \$0.45 | 0.68% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | lora | 16 | 3.5 | 105,705 | 134p (5ep) | 0.8m | \$0.01 | 0.01% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | lora | 16 | 3.5 | 105,705 | 1,000p (5ep) | 5.7m | \$0.06 | 0.10% | YES |
-| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | lora | 16 | 3.5 | 105,705 | 10,000p (3ep) | 34.4m | \$0.37 | 0.57% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | full | 16 | 19.5 | 26,566 | 134p (5ep) | 2.7m | \$0.09 | 0.15% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | full | 16 | 19.5 | 26,566 | 1,000p (5ep) | 19.8m | \$0.66 | 1.10% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | full | 16 | 19.5 | 26,566 | 10,000p (3ep) | 1.98h | \$3.97 | 6.61% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | lora | 16 | 10.7 | 31,720 | 134p (5ep) | 2.2m | \$0.07 | 0.12% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | lora | 16 | 10.7 | 31,720 | 1,000p (5ep) | 16.6m | \$0.55 | 0.92% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | lora | 16 | 10.7 | 31,720 | 10,000p (3ep) | 1.66h | \$3.32 | 5.54% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | full | 16 | 19.5 | 8,676 | 134p (5ep) | 8.1m | \$0.09 | 0.14% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | full | 16 | 19.5 | 8,676 | 1,000p (5ep) | 1.01h | \$0.66 | 1.01% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | full | 16 | 19.5 | 8,676 | 10,000p (3ep) | 6.08h | \$3.95 | 6.08% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | lora | 16 | 10.7 | 10,359 | 134p (5ep) | 6.8m | \$0.07 | 0.11% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | lora | 16 | 10.7 | 10,359 | 1,000p (5ep) | 50.9m | \$0.55 | 0.85% | YES |
-| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | lora | 16 | 10.7 | 10,359 | 10,000p (3ep) | 5.09h | \$3.31 | 5.09% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | full | 16 | 18.9 | 35,913 | 134p (5ep) | 3.0m | \$0.10 | 0.16% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | full | 16 | 18.9 | 35,913 | 1,000p (5ep) | 22.0m | \$0.73 | 1.22% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | full | 16 | 18.9 | 35,913 | 10,000p (3ep) | 2.20h | \$4.40 | 7.34% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | lora | 16 | 10.4 | 42,881 | 134p (5ep) | 2.5m | \$0.08 | 0.14% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | lora | 16 | 10.4 | 42,881 | 1,000p (5ep) | 18.4m | \$0.61 | 1.02% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | lora | 16 | 10.4 | 42,881 | 10,000p (3ep) | 1.84h | \$3.69 | 6.15% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | full | 16 | 18.9 | 11,729 | 134p (5ep) | 9.0m | \$0.10 | 0.15% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | full | 16 | 18.9 | 11,729 | 1,000p (5ep) | 1.12h | \$0.73 | 1.12% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | full | 16 | 18.9 | 11,729 | 10,000p (3ep) | 6.74h | \$4.38 | 6.74% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | lora | 16 | 10.4 | 14,004 | 134p (5ep) | 7.6m | \$0.08 | 0.13% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | lora | 16 | 10.4 | 14,004 | 1,000p (5ep) | 56.5m | \$0.61 | 0.94% | YES |
-| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | lora | 16 | 10.4 | 14,004 | 10,000p (3ep) | 5.65h | \$3.67 | 5.65% | YES |
+| Backbone | Fert. | GPU | Method | MB | VRAM (GB) | tok/s | Corpus (ep) | Time | Est. Cost | Fit |
+|---|---:|---|---|---:|---:|---:|---|---:|---:|:---:|
+| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | full | 16 | 9.9 | 108,695 | 500p (5ep) | 2.8m | $0.09 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | full | 16 | 9.9 | 108,695 | 1,000p (5ep) | 5.6m | $0.19 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | full | 16 | 9.9 | 108,695 | 10,000p (3ep) | 33.5m | $1.11 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | lora | 16 | 5.4 | 129,786 | 500p (5ep) | 2.3m | $0.08 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | lora | 16 | 5.4 | 129,786 | 1,000p (5ep) | 4.7m | $0.16 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | A100 80GB | lora | 16 | 5.4 | 129,786 | 10,000p (3ep) | 28.0m | $0.93 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | full | 16 | 9.9 | 35,498 | 500p (5ep) | 8.5m | $0.09 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | full | 16 | 9.9 | 35,498 | 1,000p (5ep) | 17.1m | $0.18 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | full | 16 | 9.9 | 35,498 | 10,000p (3ep) | 1.71h | $1.11 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | lora | 16 | 5.4 | 42,386 | 500p (5ep) | 7.2m | $0.08 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | lora | 16 | 5.4 | 42,386 | 1,000p (5ep) | 14.3m | $0.15 | YES |
+| jhu-clsp/mmBERT-base | 1.15x | L4 24GB | lora | 16 | 5.4 | 42,386 | 10,000p (3ep) | 1.43h | $0.93 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | full | 16 | 5.6 | 271,070 | 500p (5ep) | 1.1m | $0.04 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | full | 16 | 5.6 | 271,070 | 1,000p (5ep) | 2.2m | $0.07 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | full | 16 | 5.6 | 271,070 | 10,000p (3ep) | 13.4m | $0.45 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | lora | 16 | 3.5 | 323,666 | 500p (5ep) | 0.9m | $0.03 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | lora | 16 | 3.5 | 323,666 | 1,000p (5ep) | 1.9m | $0.06 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | A100 80GB | lora | 16 | 3.5 | 323,666 | 10,000p (3ep) | 11.2m | $0.38 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | full | 16 | 5.6 | 88,528 | 500p (5ep) | 3.4m | $0.04 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | full | 16 | 5.6 | 88,528 | 1,000p (5ep) | 6.8m | $0.07 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | full | 16 | 5.6 | 88,528 | 10,000p (3ep) | 41.1m | $0.45 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | lora | 16 | 3.5 | 105,705 | 500p (5ep) | 2.9m | $0.03 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | lora | 16 | 3.5 | 105,705 | 1,000p (5ep) | 5.7m | $0.06 | YES |
+| jhu-clsp/mmBERT-small | 1.15x | L4 24GB | lora | 16 | 3.5 | 105,705 | 10,000p (3ep) | 34.4m | $0.37 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | full | 16 | 19.5 | 26,566 | 500p (5ep) | 9.9m | $0.33 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | full | 16 | 19.5 | 26,566 | 1,000p (5ep) | 19.8m | $0.66 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | full | 16 | 19.5 | 26,566 | 10,000p (3ep) | 1.98h | $3.97 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | lora | 16 | 10.7 | 31,720 | 500p (5ep) | 8.3m | $0.28 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | lora | 16 | 10.7 | 31,720 | 1,000p (5ep) | 16.6m | $0.55 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | A100 80GB | lora | 16 | 10.7 | 31,720 | 10,000p (3ep) | 1.66h | $3.32 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | full | 16 | 19.5 | 8,676 | 500p (5ep) | 30.4m | $0.33 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | full | 16 | 19.5 | 8,676 | 1,000p (5ep) | 1.01h | $0.66 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | full | 16 | 19.5 | 8,676 | 10,000p (3ep) | 6.08h | $3.95 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | lora | 16 | 10.7 | 10,359 | 500p (5ep) | 25.4m | $0.28 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | lora | 16 | 10.7 | 10,359 | 1,000p (5ep) | 50.9m | $0.55 | YES |
+| Qwen/Qwen3-0.6B-Base | 1.00x | L4 24GB | lora | 16 | 10.7 | 10,359 | 10,000p (3ep) | 5.09h | $3.31 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | full | 16 | 18.9 | 35,913 | 500p (5ep) | 11.0m | $0.37 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | full | 16 | 18.9 | 35,913 | 1,000p (5ep) | 22.0m | $0.73 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | full | 16 | 18.9 | 35,913 | 10,000p (3ep) | 2.20h | $4.40 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | lora | 16 | 10.4 | 42,881 | 500p (5ep) | 9.2m | $0.31 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | lora | 16 | 10.4 | 42,881 | 1,000p (5ep) | 18.4m | $0.61 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | A100 80GB | lora | 16 | 10.4 | 42,881 | 10,000p (3ep) | 1.84h | $3.69 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | full | 16 | 18.9 | 11,729 | 500p (5ep) | 33.7m | $0.36 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | full | 16 | 18.9 | 11,729 | 1,000p (5ep) | 1.12h | $0.73 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | full | 16 | 18.9 | 11,729 | 10,000p (3ep) | 6.74h | $4.38 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | lora | 16 | 10.4 | 14,004 | 500p (5ep) | 28.2m | $0.31 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | lora | 16 | 10.4 | 14,004 | 1,000p (5ep) | 56.5m | $0.61 | YES |
+| BAAI/bge-m3 (legacy) | 1.50x | L4 24GB | lora | 16 | 10.4 | 14,004 | 10,000p (3ep) | 5.65h | $3.67 | YES |
 
 ### LLM2Vec Two-Stage: MNTP Warmup (1ep) + Fine-Tuning (`seq_len=2048`, `bf16`, `grad_ckpt=on`)
 
-| Backbone | GPU | Method | Corpus | MNTP (1ep) | MNTP VRAM | FT | Total Time | Est. Cost | % Budget | Fit |
-|---|---|---|---|---:|---:|---:|---:|---:|---:|:---:|
-| Qwen/Qwen3-0.6B-Base | A100 80GB | full | 134 papers | 0.7m | 30.1G | 2.7m | 3.3m | \$0.11 | 0.19% | YES |
-| Qwen/Qwen3-0.6B-Base | A100 80GB | full | 1,000 papers | 5.1m | 30.1G | 19.8m | 24.9m | \$0.83 | 1.38% | YES |
-| Qwen/Qwen3-0.6B-Base | A100 80GB | full | 10,000 papers | 50.8m | 30.1G | 1.98h | 2.83h | \$5.66 | 9.43% | YES |
-| Qwen/Qwen3-0.6B-Base | A100 80GB | lora | 134 papers | 0.6m | 21.4G | 2.2m | 2.8m | \$0.09 | 0.16% | YES |
-| Qwen/Qwen3-0.6B-Base | A100 80GB | lora | 1,000 papers | 4.2m | 21.4G | 16.6m | 20.9m | \$0.70 | 1.16% | YES |
-| Qwen/Qwen3-0.6B-Base | A100 80GB | lora | 10,000 papers | 42.5m | 21.4G | 1.66h | 2.37h | \$4.74 | 7.90% | YES |
-| Qwen/Qwen3-0.6B-Base | L4 24GB | full | 134 papers | 2.1m | 20.9G | 8.1m | 10.2m | \$0.11 | 0.17% | YES |
-| Qwen/Qwen3-0.6B-Base | L4 24GB | full | 1,000 papers | 15.5m | 20.9G | 1.01h | 1.27h | \$0.83 | 1.27% | YES |
-| Qwen/Qwen3-0.6B-Base | L4 24GB | full | 10,000 papers | 2.59h | 20.9G | 6.08h | 8.66h | \$5.63 | 8.66% | YES |
-| Qwen/Qwen3-0.6B-Base | L4 24GB | lora | 134 papers | 1.7m | 21.4G | 6.8m | 8.6m | \$0.09 | 0.14% | YES |
-| Qwen/Qwen3-0.6B-Base | L4 24GB | lora | 1,000 papers | 13.0m | 21.4G | 50.9m | 1.06h | \$0.69 | 1.06% | YES |
-| Qwen/Qwen3-0.6B-Base | L4 24GB | lora | 10,000 papers | 2.17h | 21.4G | 5.09h | 7.26h | \$4.72 | 7.26% | YES |
+| Backbone | GPU | Method | Corpus | MNTP (1ep) | MNTP VRAM | FT | Total Time | Est. Cost | Fit |
+|---|---|---|---|---:|---:|---:|---:|---:|:---:|
+| Qwen/Qwen3-0.6B-Base | A100 80GB | full | 500 papers | 2.5m | 30.1G | 9.9m | 12.5m | $0.42 | YES |
+| Qwen/Qwen3-0.6B-Base | A100 80GB | full | 1,000 papers | 5.1m | 30.1G | 19.8m | 24.9m | $0.83 | YES |
+| Qwen/Qwen3-0.6B-Base | A100 80GB | full | 10,000 papers | 50.8m | 30.1G | 1.98h | 2.83h | $5.66 | YES |
+| Qwen/Qwen3-0.6B-Base | A100 80GB | lora | 500 papers | 2.1m | 21.4G | 8.3m | 10.4m | $0.35 | YES |
+| Qwen/Qwen3-0.6B-Base | A100 80GB | lora | 1,000 papers | 4.2m | 21.4G | 16.6m | 20.9m | $0.70 | YES |
+| Qwen/Qwen3-0.6B-Base | A100 80GB | lora | 10,000 papers | 42.5m | 21.4G | 1.66h | 2.37h | $4.74 | YES |
+| Qwen/Qwen3-0.6B-Base | L4 24GB | full | 500 papers | 7.8m | 20.9G | 30.4m | 38.1m | $0.41 | YES |
+| Qwen/Qwen3-0.6B-Base | L4 24GB | full | 1,000 papers | 15.5m | 20.9G | 1.01h | 1.27h | $0.83 | YES |
+| Qwen/Qwen3-0.6B-Base | L4 24GB | full | 10,000 papers | 2.59h | 20.9G | 6.08h | 8.66h | $5.63 | YES |
+| Qwen/Qwen3-0.6B-Base | L4 24GB | lora | 500 papers | 6.5m | 21.4G | 25.4m | 31.9m | $0.35 | YES |
+| Qwen/Qwen3-0.6B-Base | L4 24GB | lora | 1,000 papers | 13.0m | 21.4G | 50.9m | 1.06h | $0.69 | YES |
+| Qwen/Qwen3-0.6B-Base | L4 24GB | lora | 10,000 papers | 2.17h | 21.4G | 5.09h | 7.26h | $4.72 | YES |
 
 ## Offline Verification
 

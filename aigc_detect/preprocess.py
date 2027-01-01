@@ -42,8 +42,18 @@ class PreprocessReport:
 # Compiled patterns
 # ---------------------------------------------------------------------------
 
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _INVISIBLE_RE = re.compile(r"[\ufeff\u200b-\u200d\u2060\u00ad]")
+_FOUNDER_PUA_RUN_RE = re.compile(r"[\ue5cc-\ue5e5]{3,}")
+_FOUNDER_PUA_RE = re.compile(r"[\ue5cc-\ue5e5]")
+_SUPP_PUA_RE = re.compile(r"[\U000F0000-\U0010FFFF]")
+_DECORATIVE_RULE_RE = re.compile(
+    r"櫒{5,}毃*|[檺檿欟]{10,}|■{10,}|(?:!{10,}\"\s*!{3,}\"\s*)+"
+)
 _FULLWIDTH_SPACE_RUN_RE = re.compile(r"\u3000{2,}")
+_FULLWIDTH_ASCII_TRANS = str.maketrans(
+    {cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)} | {0x3000: ord(" ")}
+)
 
 # HTML
 _HTML_TAG_HINT_RE = re.compile(r"<!--[\s\S]*?-->|</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\s*/?>")
@@ -136,14 +146,30 @@ _MD_ITALIC_STAR_RE = re.compile(
 )
 
 # Paper boilerplate
+_REF_CJK_PATTERN = r"参[\s\u2002\u2003\u3000]*考[\s\u2002\u2003\u3000]*文[\s\u2002\u2003\u3000]*献"
 _TERMINAL_HEADING_RE = re.compile(
     r"^\s*(?:"
-    r"[\[(【（]?\s*(?:[0-9]+(?:\.[0-9]+)*|[一二三四五六七八九十]+)\s*[\])】）.、.\s]*"
+    r"[\[(【（［]?\s*(?:[0-9]+(?:\.[0-9]+)*|[一二三四五六七八九十]+)\s*[\])】）］.、.\s]*"
     r")?"
-    r"[\[(【]?\s*(?:"
-    r"参考文献|References|Bibliography|致\s*谢|Acknowledgements|Acknowledgments"
-    r")\s*[\])】]?\s*[:：]?\s*$",
+    r"[\[(【［]?\s*(?:"
+    + _REF_CJK_PATTERN
+    + r"(?:\s*[(（/]\s*References?\s*[)）]?)?"
+    r"|References?|Bibliography|致\s*谢|鸣\s*谢|Acknowledgements|Acknowledgments"
+    r")\s*[\])】］]?\s*[:：]?\s*$",
     re.IGNORECASE,
+)
+_INLINE_TRAIL_BIB_BILINGUAL_RE = re.compile(
+    _REF_CJK_PATTERN + r"\s*[(（/]\s*References?\s*[)）]?\s*[:：]?",
+    re.IGNORECASE,
+)
+_INLINE_TRAIL_BIB_BRACKET_RE = re.compile(
+    r"^\s*[\[［]\s*" + _REF_CJK_PATTERN + r"\s*[\]］]\s*[:：]?",
+)
+_INLINE_BODY_HEADING_RE = re.compile(
+    r"(?:^|[\s。；;!！?？])"
+    r"((?:(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)\s*[.、]?\s*)?"
+    r"(?:引言|绪论|导言|前言|研究背景|问题提出|概述))"
+    r"(?=[\s\u3000:：])"
 )
 _COVER_BANNER_COMPACT_RE = re.compile(
     r"^(?:本科生?|研究生|硕士|博士)?(?:课程|毕业|学年|期末|学位)(?:论文|报告)$"
@@ -168,7 +194,7 @@ _METADATA_LINE_RE = re.compile(
 )
 _ABSTRACT_PREFIX_RE = re.compile(r"^\s*(?:摘\s*要|Abstract)\s*[:：]\s*", re.IGNORECASE)
 _PAGE_NUMBER_LINE_RE = re.compile(
-    r"^\s*(?:[-—–]?\s*\d{1,4}\s*[-—–]?|第\s*\d+\s*页.*|Page\s+\d+(?:\s+of\s+\d+)?)\s*$",
+    r"^\s*(?:[-—–]?\s*\d{1,4}\s*[-—–]?|第\s*\d+\s*页.*|Page\s+\d+(?:\s+of\s+\d+)?|·\s*·(?:\s*\d{1,4})?)\s*$",
     re.IGNORECASE,
 )
 _CAPTION_LINE_RE = re.compile(
@@ -198,6 +224,23 @@ _MULTI_ASCII_SPACE_RE = re.compile(r" {2,}")
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _fold_fullwidth_ascii(text: str) -> str:
+    """Fold fullwidth ASCII (U+FF01..U+FF5E) and U+3000 to ASCII for regex matching only."""
+    return text.translate(_FULLWIDTH_ASCII_TRANS)
+
+
+def _is_pure_metadata_line(stripped_folded: str) -> bool:
+    """Return True if a folded line matching `_METADATA_LINE_RE` contains no body prose."""
+    if len(stripped_folded) > 220:
+        return False
+    first_stop = stripped_folded.find("。")
+    if first_stop != -1:
+        tail = stripped_folded[first_stop + 1 :].strip()
+        if len(tail) >= 30 and not _METADATA_LINE_RE.match(tail):
+            return False
+    return True
+
 
 def _is_cjk_or_punct(ch: str) -> bool:
     return bool(_CJK_OR_PUNCT_RE.match(ch))
@@ -372,7 +415,13 @@ def _strip_markdown_tables(text: str) -> str:
 def _stage_unicode(text: str) -> str:
     s = text.replace("\r\n", "\n").replace("\r", "\n")
     s = unicodedata.normalize("NFC", s)
+    s = _CONTROL_CHARS_RE.sub("", s)
     s = _INVISIBLE_RE.sub("", s)
+    s = _FOUNDER_PUA_RUN_RE.sub("", s)
+    s = s.replace("\ue5e5", " ")
+    s = _FOUNDER_PUA_RE.sub("", s)
+    s = _SUPP_PUA_RE.sub("", s)
+    s = _DECORATIVE_RULE_RE.sub("", s)
     s = s.replace("\u00a0", " ")
     lines = [ln.strip("\u3000") for ln in s.split("\n")]
     s = "\n".join(lines)
@@ -435,12 +484,28 @@ def _stage_paper_boilerplate(text: str) -> str:
     acc_chars = 0
     for line in lines:
         stripped = line.strip()
-        if _TERMINAL_HEADING_RE.match(line) and acc_chars >= 100:
+        folded = _fold_fullwidth_ascii(line)
+        if _TERMINAL_HEADING_RE.match(folded) and acc_chars >= 100:
             break
-        if _METADATA_LINE_RE.match(line):
+        if _METADATA_LINE_RE.match(folded):
+            hm = _INLINE_BODY_HEADING_RE.search(folded)
+            if hm and hm.start(1) > 0 and len(line[hm.end(1) :].strip()) >= 25:
+                line = line[hm.start(1) :]
+                stripped = line.strip()
+                folded = _fold_fullwidth_ascii(line)
+            elif _is_pure_metadata_line(folded.strip()):
+                continue
+        if _PAGE_NUMBER_LINE_RE.match(folded):
             continue
-        if _PAGE_NUMBER_LINE_RE.match(line):
-            continue
+        if acc_chars >= 500 and _INLINE_TRAIL_BIB_BRACKET_RE.match(folded):
+            break
+        bib_m = _INLINE_TRAIL_BIB_BILINGUAL_RE.search(folded)
+        if bib_m and acc_chars + bib_m.start() >= 500:
+            before = line[: bib_m.start()].rstrip()
+            if before:
+                cleaned_before = _ABSTRACT_PREFIX_RE.sub("", before)
+                kept.append(cleaned_before)
+            break
         if stripped and not _SENTENCE_END_ZH_RE.search(stripped):
             if acc_chars < 250 and len(stripped) <= 40:
                 compact = re.sub(r"[\s\u3000]+", "", stripped)

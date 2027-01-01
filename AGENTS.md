@@ -20,7 +20,8 @@
     - `qwen3.5-4b`: `lastde`
     - `muse-glimmer`: `lrr` (frozen)
   - `metrics.py`: Pure-NumPy zero-shot metric implementations.
-  - `preprocess.py`: Modular text cleanup (`off`, `auto`, `paper`, `essay`; Unicode, HTML, LaTeX, Typst, Markdown, paper boilerplate, citations, line unwrapping).
+  - `preprocess.py`: Modular text cleanup (`off`, `auto`, `paper`, `essay`; Unicode, control/PUA/rule-glyph cleanup, HTML, LaTeX, Typst, Markdown, fullwidth-aware paper boilerplate, citations, line unwrapping).
+  - `data_prep/`: Dataset-free, portable data preparation subpackage (`corpus.py`, `audit.py`, `distill.py`, `cli.py`; `python -m aigc_detect.data_prep <ingest|merge|audit|prepare-distill>`). No datasets are bundled.
   - `extract.py`: Document extraction for `.pdf`, `.docx`, `.doc`, `.md`, `.tex`, `.typ`, `.txt` (with GB18030 fallback).
   - `backends/hf_transformers.py`: Offline Hugging Face Transformers scorer (`local_files_only=True`) supporting single-model and Instruct−Base contrast scoring.
   - `backends/llama_cpp_scorer.py`: Wrapper around local `bin/logit_scorer` (frozen).
@@ -37,9 +38,9 @@
 - **`README.md`** — Concise root project overview and deployment guide.
 - **`scripts/`** — Active utility scripts only:
   - `download_qwen35_4b.sh`: Downloads Qwen3.5-4B models (uses `HF_BIN` / `hf` from `PATH`, writes logs to `LOG_DIR` or `./logs`).
-  - `fit_calibration.py`: Refits and verifies `CALIBRATION_TABLE` from local `results/*.json` baselines.
+  - `fit_calibration.py`: Portable FPR-anchored calibration fitter and `CALIBRATION_TABLE` integrity verifier (`--verify`, `--input`, `--spans`, `--print-table`, `--output-json`).
   - One-off historical benchmark/ablation scripts live under gitignored `results/scripts/`.
-- **`tests/`** — Offline pytest suite (`test_engine_and_cli.py`, `test_finetune_smoke.py`, `test_labeler.py`, `test_metrics.py`, `test_preprocess.py`, `test_web_backend.py`).
+- **`tests/`** — Offline pytest suite (`test_calibration.py`, `test_data_prep.py`, `test_engine_and_cli.py`, `test_finetune_smoke.py`, `test_labeler.py`, `test_metrics.py`, `test_preprocess.py`, `test_web_backend.py`).
 
 ## Common Commands
 
@@ -63,10 +64,10 @@
 
 ## Calibration Workflow
 
-- Calibration profiles in `aigc_detect/analyzer.py` are fitted offline from local benchmark JSON files in `results/` (never committed).
-- Verify current profiles and LOO/FPR metrics: `.venv/bin/python scripts/fit_calibration.py --verify`
-- Regenerate the Python `CALIBRATION_TABLE` literal: `.venv/bin/python scripts/fit_calibration.py --print-table`
-- Keep `muse-glimmer` profiles untouched when updating Qwen calibration.
+- Calibration profiles in `aigc_detect/analyzer.py` are fitted offline from user-supplied JSONL files (never committed).
+- Verify installed `CALIBRATION_TABLE` integrity (30 profiles, no external files needed): `.venv/bin/python scripts/fit_calibration.py --verify`
+- Fit/verify against local scored JSONL + optional span JSONL: `.venv/bin/python scripts/fit_calibration.py --input path/to/scored.jsonl --spans path/to/spans.jsonl --verify --print-table`
+- Keep `muse-glimmer` profiles untouched when updating Qwen calibration (`--model-id muse-glimmer` is refused unless `--include-frozen` is passed).
 
 ## Portability Rules
 

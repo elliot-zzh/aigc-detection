@@ -7,16 +7,11 @@ metric switching (`auto`, `lrr`, `log_rank`, `lastde`, `neg_fdg_norm`,
 (`qwen3.5-4b-contrast`).
 
 Calibration profiles are fitted offline via `scripts/fit_calibration.py` using
-empirical human quantiles (`human_knots`) on untouched benchmark JSONs:
-  - muse-glimmer (6 profiles: 2 baselines × 3 metrics, frozen):
-      general (n=304: 106 human, 198 AI; span_knots from 4,325 CNKI spans)
-      paper   (n=118: 16 CNKI full human, 12 Helium full + 90 v2 AI; span_knots from 4,325 CNKI spans)
-  - qwen3.5-4b (8 profiles: 2 baselines × 4 metrics incl. neg_fdg_norm):
-      general (n=452: 146 human, 306 AI; span_knots from 12,086 CNKI spans)
-      paper   (n=244: 56 CNKI full human, 98 full AI + 90 v2 AI; span_knots from 12,086 CNKI spans)
-  - qwen3.5-4b-contrast (16 profiles: 2 baselines × 8 metrics incl. delta_neg_fdg_norm, C2_chat_genre):
-      general (n=302: 96 human, 206 AI; span_knots from 12,086 CNKI spans)
-      paper   (n=194: 56 CNKI full human, 98 full AI + 40 v2 AI; span_knots from 12,086 CNKI spans)
+empirical human quantiles (`human_knots`) and span quantiles (`span_knots`)
+derived from local academic and general evaluation corpora:
+  - muse-glimmer (6 profiles: 2 baselines × 3 metrics, frozen)
+  - qwen3.5-4b (8 profiles: 2 baselines × 4 metrics incl. neg_fdg_norm)
+  - qwen3.5-4b-contrast (16 profiles: 2 baselines × 8 metrics incl. delta_neg_fdg_norm)
 
 Risk scores are mapped piecewise-linearly from each score's empirical human CDF
 percentile: p50 -> 0.20, p80 (20% FPR) -> 0.40, p95 (5% FPR) -> 0.65,

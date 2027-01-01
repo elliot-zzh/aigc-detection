@@ -255,17 +255,77 @@ def test_config_roundtrip_and_webgpu_config(tmp_path: Path) -> None:
 
 
 def test_cost_estimator_and_portability() -> None:
+    assert CORPORA[0].n_papers == 500
+    assert CORPORA[0].base_qwen_tokens == 2_750_000
     row = compute_estimate(BACKBONES[0], GPUS[0], CORPORA[0], method="full", grad_ckpt=True)
     assert row["seq_len"] == 2048
     assert row["fits_vram"] is True
-    assert row["fits_budget"] is True
+    assert row["fits_budget"] is None
+    assert row["budget_pct"] is None
     assert row["vram_gb"] > 0.0
     assert row["runtime_hours"] > 0.0
+
+    row_budget = compute_estimate(
+        BACKBONES[0],
+        GPUS[0],
+        CORPORA[0],
+        method="full",
+        grad_ckpt=True,
+        budget_hours=10.0,
+    )
+    assert row_budget["fits_budget"] is True
+    assert isinstance(row_budget["budget_pct"], float) and row_budget["budget_pct"] > 0.0
+
+    row_over = compute_estimate(
+        BACKBONES[0],
+        GPUS[0],
+        CORPORA[0],
+        method="full",
+        grad_ckpt=True,
+        budget_hours=0.001,
+    )
+    assert row_over["fits_budget"] is False
+    assert isinstance(row_over["budget_pct"], float) and row_over["budget_pct"] > 100.0
+
+    forbidden = (
+        "/Us" + "ers/",
+        "/con" + "tent/",
+        "hel" + "ium",
+        "son" + "net55",
+        "cnki_" + "human_",
+        "jialin" + "yyzz",
+        "higgs" + "qi",
+        "pi" + "zen",
+        "co" + "lab",
+        "134 " + "paper",
+        "30h " + "budget",
+        "100h " + "budget",
+    )
     repo_root = Path(__file__).resolve().parent.parent
-    for py_file in (repo_root / "finetune").glob("*.py"):
-        assert "/Users/" not in py_file.read_text(encoding="utf-8"), f"Hardcoded path in {py_file.name}"
-    for ts_file in (repo_root / "web_webgpu" / "src").glob("*.ts*"):
-        assert "/Users/" not in ts_file.read_text(encoding="utf-8"), f"Hardcoded path in {ts_file.name}"
+    scan_roots = (
+        "aigc_detect",
+        "finetune",
+        "scripts",
+        "web/src",
+        "web_shared/src",
+        "web_webgpu/src",
+        "web_labeler/src",
+    )
+    scan_suffixes = {".py", ".sh", ".ts", ".tsx", ".js", ".jsx", ".css", ".md"}
+    files_to_scan = [repo_root / "README.md", repo_root / "AGENTS.md"]
+    for rel_root in scan_roots:
+        root_dir = repo_root / rel_root
+        if not root_dir.is_dir():
+            continue
+        for p in root_dir.rglob("*"):
+            if p.is_file() and p.suffix in scan_suffixes and "__pycache__" not in p.parts:
+                files_to_scan.append(p)
+    for path in files_to_scan:
+        text_low = path.read_text(encoding="utf-8").lower()
+        for term in forbidden:
+            assert term.lower() not in text_low, (
+                f"Forbidden term {term!r} in {path.relative_to(repo_root)}"
+            )
 
 
 def test_manifest_verbatim_text_and_metadata(tmp_path: Path) -> None:
@@ -278,7 +338,7 @@ def test_manifest_verbatim_text_and_metadata(tmp_path: Path) -> None:
                 "id": "doc_01",
                 "label": 1,
                 "genre": "paper",
-                "source_model": "claude-sonnet",
+                "source_model": "model-alpha",
                 "humanized": True,
                 "domain_raw": "stem",
                 "text": verbatim_text,
@@ -321,8 +381,8 @@ def test_split_file_and_train_cli_flags(tmp_path: Path) -> None:
     recs = [
         PaperRecord(doc_id="h1", text="a", label=0, source_model="human", domain="stem"),
         PaperRecord(doc_id="h2", text="b", label=0, source_model="human", domain="hum_soc"),
-        PaperRecord(doc_id="a1", text="c", label=1, source_model="claude-x", humanized=False, domain="stem"),
-        PaperRecord(doc_id="a2", text="d", label=1, source_model="helium-y", humanized=True, domain="hum_soc"),
+        PaperRecord(doc_id="a1", text="c", label=1, source_model="model-alpha", humanized=False, domain="stem"),
+        PaperRecord(doc_id="a2", text="d", label=1, source_model="model-beta", humanized=True, domain="hum_soc"),
     ]
     split_path = tmp_path / "split.json"
     split_path.write_text(
@@ -366,11 +426,11 @@ def test_max_steps_1_smoke_metrics_and_val_predictions(tmp_path: Path, monkeypat
 
     docs = [
         {"doc_id": "tr_h1", "label": 0, "genre": "paper", "source_model": "human", "humanized": False, "domain": "stem", "text": "人类训练论文一实验方法与结果分析。"},
-        {"doc_id": "tr_a1", "label": 1, "genre": "paper", "source_model": "claude-3", "humanized": False, "domain": "stem", "text": "人工智能训练论文一综述框架与结论。"},
+        {"doc_id": "tr_a1", "label": 1, "genre": "paper", "source_model": "model-alpha", "humanized": False, "domain": "stem", "text": "人工智能训练论文一综述框架与结论。"},
         {"doc_id": "va_h1", "label": 0, "genre": "paper", "source_model": "human", "humanized": False, "domain": "stem", "text": "人类验证论文一数据集与统计显著性。"},
         {"doc_id": "va_h2", "label": 0, "genre": "paper", "source_model": "human", "humanized": False, "domain": "hum_soc", "text": "人类验证论文二历史文献与制度分析。"},
-        {"doc_id": "va_a1", "label": 1, "genre": "paper", "source_model": "claude-sonnet", "humanized": False, "domain": "stem", "text": "人工智能验证论文一模型结构与性能评估。"},
-        {"doc_id": "va_a2", "label": 1, "genre": "paper", "source_model": "helium-pro", "humanized": True, "domain": "hum_soc", "text": "人工智能改写验证论文二社会影响与讨论。"},
+        {"doc_id": "va_a1", "label": 1, "genre": "paper", "source_model": "model-alpha", "humanized": False, "domain": "stem", "text": "人工智能验证论文一模型结构与性能评估。"},
+        {"doc_id": "va_a2", "label": 1, "genre": "paper", "source_model": "model-beta", "humanized": True, "domain": "hum_soc", "text": "人工智能改写验证论文二社会影响与讨论。"},
     ]
     manifest_path.write_text(
         "\n".join(json.dumps(d, ensure_ascii=False) for d in docs) + "\n",
@@ -458,10 +518,10 @@ def test_max_steps_1_smoke_metrics_and_val_predictions(tmp_path: Path, monkeypat
     assert set(val_summary["per_slice_auroc"].keys()) == {
         "standard",
         "humanized",
-        "claude",
-        "helium",
-        "stem",
-        "hum_soc",
+        "domain:stem",
+        "domain:hum_soc",
+        "model:model-alpha",
+        "model:model-beta",
     }
     assert all(isinstance(v, float) for v in val_summary["per_slice_auroc"].values())
 
@@ -486,7 +546,7 @@ def test_extract_teacher_write_manifest_out_and_resume(tmp_path: Path, monkeypat
         "\n".join(
             [
                 json.dumps({"doc_id": "d1", "label": 0, "genre": "paper", "source_model": "human", "domain": "stem", "title": "T1", "text": "第一篇测试论文内容。"}, ensure_ascii=False),
-                json.dumps({"doc_id": "d2", "label": 1, "genre": "paper", "source_model": "claude", "humanized": True, "style_group": "rewritten", "batch": "b2", "domain": "hum_soc", "title": "T2", "text": "第二篇测试论文内容。"}, ensure_ascii=False),
+                json.dumps({"doc_id": "d2", "label": 1, "genre": "paper", "source_model": "model-alpha", "humanized": True, "style_group": "rewritten", "batch": "b2", "domain": "hum_soc", "title": "T2", "text": "第二篇测试论文内容。"}, ensure_ascii=False),
             ]
         )
         + "\n",
@@ -792,9 +852,9 @@ def test_eval_model_labeled_and_slices_and_lengths() -> None:
             "text": "历史文献与社会制度变迁。" * 8,
         },
         {
-            "doc_id": "ai_full_claude",
+            "doc_id": "ai_full_alpha",
             "label": 1,
-            "source_model": "claude-sonnet",
+            "source_model": "model-alpha",
             "humanized": False,
             "domain": "stem",
             "genre": "paper",
@@ -802,9 +862,9 @@ def test_eval_model_labeled_and_slices_and_lengths() -> None:
             "text": "模型结构优化与性能评估。" * 12,
         },
         {
-            "doc_id": "ai_pol_helium",
+            "doc_id": "ai_pol_beta",
             "label": 1,
-            "source_model": "helium-pro",
+            "source_model": "model-beta",
             "humanized": True,
             "domain": "hum_soc",
             "genre": "essay",
@@ -842,10 +902,10 @@ def test_eval_model_labeled_and_slices_and_lengths() -> None:
     expected_slices = {
         "standard",
         "humanized",
-        "claude",
-        "helium",
-        "stem",
-        "hum_soc",
+        "domain:stem",
+        "domain:hum_soc",
+        "model:model-alpha",
+        "model:model-beta",
         "paper",
         "essay",
         "ai_full",
@@ -880,21 +940,21 @@ def test_eval_model_paraphrase_pairs_and_escape_rates() -> None:
         {
             "id": "p1",
             "attack_group": "std",
-            "source_model": "claude-sonnet",
+            "source_model": "model-alpha",
             "orig_text": "alpha",
             "para_text": "beta",
         },
         {
             "id": "p2",
             "attack_group": "std",
-            "source_model": "claude-sonnet",
+            "source_model": "model-alpha",
             "orig_text": "gamma",
             "para_text": "delta",
         },
         {
             "id": "p3",
             "attack_group": "agg",
-            "source_model": "helium-pro",
+            "source_model": "model-beta",
             "orig_text": "epsilon",
             "para_text": "zeta",
         },

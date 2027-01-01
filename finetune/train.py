@@ -152,14 +152,36 @@ def _compute_per_slice_auroc(val_predictions: list[dict[str, Any]]) -> dict[str,
     humans = [r for r in val_predictions if int(r["label"]) == 0]
     ais = [r for r in val_predictions if int(r["label"]) == 1]
 
-    return {
+    slices: dict[str, Optional[float]] = {
         "standard": _slice_auc(humans + [r for r in ais if not bool(r.get("humanized", False))]),
         "humanized": _slice_auc(humans + [r for r in ais if bool(r.get("humanized", False))]),
-        "claude": _slice_auc(humans + [r for r in ais if "claude" in str(r.get("source_model", "")).lower()]),
-        "helium": _slice_auc(humans + [r for r in ais if "helium" in str(r.get("source_model", "")).lower()]),
-        "stem": _slice_auc([r for r in val_predictions if str(r.get("domain", "")) == "stem"]),
-        "hum_soc": _slice_auc([r for r in val_predictions if str(r.get("domain", "")) == "hum_soc"]),
     }
+
+    domains = sorted(
+        {
+            str(r.get("domain", "")).strip()
+            for r in val_predictions
+            if str(r.get("domain", "")).strip()
+        }
+    )
+    for dom in domains:
+        slices[f"domain:{dom}"] = _slice_auc(
+            [r for r in val_predictions if str(r.get("domain", "")).strip() == dom]
+        )
+
+    models = sorted(
+        {
+            str(r.get("source_model", "")).strip()
+            for r in ais
+            if str(r.get("source_model", "")).strip().lower() not in {"", "unknown", "human"}
+        }
+    )
+    for model_name in models:
+        slices[f"model:{model_name}"] = _slice_auc(
+            humans + [r for r in ais if str(r.get("source_model", "")).strip() == model_name]
+        )
+
+    return slices
 
 
 def _apply_split_file(
@@ -694,8 +716,6 @@ def train_mntp(
 
     best_val_loss = float("inf")
     history: list[dict[str, Any]] = []
-    ep1_train_labels: list[float] = []
-    ep1_train_lens: list[float] = []
     global_step = 0
     hit_max_steps = False
 
@@ -706,11 +726,6 @@ def train_mntp(
         n_micro = 0
 
         for micro_idx, raw_batch in enumerate(train_loader, start=1):
-            if epoch == 1:
-                lens_cpu = raw_batch["content_mask"].sum(dim=1).detach().float().cpu().tolist()
-                labels_cpu = raw_batch["doc_labels"].detach().float().cpu().tolist()
-                ep1_train_lens.extend(float(x) for x in lens_cpu)
-                ep1_train_labels.extend(float(x) for x in labels_cpu)
             batch = _move_batch(raw_batch, device)
             masked_ids, labels = apply_mntp_mask(
                 batch["input_ids"],

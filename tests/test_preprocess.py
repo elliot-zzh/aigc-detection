@@ -317,3 +317,171 @@ def test_cli_preprocess_and_flags(capsys: pytest.CaptureFixture[str]) -> None:
     # Verify --preprocess is accepted on score/eval parsers (without invoking model)
     with pytest.raises(SystemExit):
         cli.main(["score", "--text", "hi", "--preprocess", "invalid"])
+
+
+def test_control_chars_stripped_keep_tab_and_newline() -> None:
+    raw = "前文\x00\x01\x07\x0b\x0c\x0e\x1f\x7f\x80\x9f\t制表符。\n下一行。"
+    rep = preprocess_with_report(raw, mode="auto")
+    assert "unicode" in rep.applied
+    assert "\t" in rep.text
+    assert "\n" in rep.text
+    for bad in ("\x00", "\x01", "\x07", "\x0b", "\x0c", "\x0e", "\x1f", "\x7f", "\x80", "\x9f"):
+        assert bad not in rep.text
+    assert "前文\t制表符。" in rep.text
+    assert "下一行。" in rep.text
+
+
+def test_founder_and_supplementary_pua_stripped() -> None:
+    # Run of >=3 Founder PUA removed completely; lone \ue5e5 -> space; other Founder PUA & supp PUA removed
+    raw = "甲\ue5cc\ue5cd\ue5ce乙\ue5e5丙\ue5d0丁\U000F0001\U0010FFFF戊。"
+    rep = preprocess_with_report(raw, mode="auto")
+    assert "unicode" in rep.applied
+    assert rep.text == "甲乙 丙丁戊。"
+    assert not any(0xE5CC <= ord(ch) <= 0xE5E5 for ch in rep.text)
+    assert not any(0xF0000 <= ord(ch) <= 0x10FFFF for ch in rep.text)
+
+
+def test_decorative_glyph_rule_runs_stripped() -> None:
+    raw = (
+        "正文开始。\n"
+        "櫒櫒櫒櫒櫒櫒毃毃\n"
+        "檺檿欟檺檿欟檺檿欟檺檿\n"
+        "■■■■■■■■■■■\n"
+        '!!!!!!!!!!"!!!"\n'
+        "正文结束。"
+    )
+    rep = preprocess_with_report(raw, mode="auto")
+    assert "unicode" in rep.applied
+    assert "櫒" not in rep.text
+    assert "毃" not in rep.text
+    assert "檺" not in rep.text
+    assert "■" not in rep.text
+    assert "!!!!!!!!!!" not in rep.text
+    assert "正文开始。" in rep.text
+    assert "正文结束。" in rep.text
+
+
+def test_fullwidth_ascii_boilerplate_and_punctuation_preserved() -> None:
+    body = (
+        "本文讨论“中文学术文本”的检测问题——尤其是全角标点（如逗号，句号。问号？）"
+        "在预处理阶段是否被完整保留。实验表明，采用局部曲率特征与多尺度统计方法"
+        "能够在保持原始标点风格不变的前提下，显著提升零样本检测的稳定性与可靠性。"
+    )
+    assert len(body) >= 100
+    raw = (
+        "ＤＯＩ：１０．１２３４／ｅｘａｍｐｌｅ．２０２６\n"
+        "Ｋｅｙｗｏｒｄｓ：检测；零样本\n"
+        "· · １２\n"
+        + body
+        + "\n"
+        "［Ｒｅｆｅｒｅｎｃｅｓ］：\n"
+        "[1] Smith J. Example paper.\n"
+    )
+    rep = preprocess_with_report(raw, mode="paper")
+    assert "paper_boilerplate" in rep.applied
+    assert "ＤＯＩ" not in rep.text
+    assert "Ｋｅｙｗｏｒｄｓ" not in rep.text
+    assert "· ·" not in rep.text
+    assert "Smith J." not in rep.text
+    assert "“中文学术文本”" in rep.text
+    assert "——" in rep.text
+    assert "（如逗号，句号。问号？）" in rep.text
+
+
+def test_terminal_headings_spaced_bracketed_bilingual_and_prose_mention() -> None:
+    base_body = (
+        "本研究提出了一种面向中文学术文本的零样本检测框架，通过结合多尺度熵特征与上下文扰动分析，"
+        "在多种生成模型和学术领域上均取得了显著的检测效果。实验表明该方法对人工润色文本以及跨领域"
+        "学术论文均具有较强的鲁棒性与稳定性，能够有效应对实际检测场景中的多种干扰因素。"
+    )
+    assert len(base_body) >= 100
+
+    # Standalone spaced / bracketed / bilingual headings & thanks variants
+    for heading in (
+        "参 考 文 献",
+        "参\u2002考\u2003文\u3000献",
+        "［参考文献］",
+        "参考文献（References）",
+        "参考文献(References):",
+        "参考文献/References:",
+        "References",
+        "致 谢",
+        "鸣 谢",
+    ):
+        raw = f"{base_body}\n{heading}\n[1] 张三. 示例论文[J]. 学报, 2025.\n"
+        rep = preprocess_with_report(raw, mode="paper")
+        assert "示例论文" not in rep.text, f"Failed to cut on heading: {heading!r}"
+        assert base_body in rep.text
+
+    # Prose mention must never be cut
+    prose_mention = (
+        base_body * 5
+        + "此外，实验还统计了参考文献中的检测速度与误报率，结果表明二者之间不存在显著相关性。"
+    )
+    assert len(prose_mention) >= 500
+    rep_prose = preprocess_with_report(prose_mention, mode="paper")
+    assert "参考文献中的检测速度" in rep_prose.text
+
+    # Inline bilingual / bracketed trailing bibliography cutoff when acc_chars >= 500
+    long_prefix = base_body * 5
+    assert len(long_prefix) >= 500
+    inline_bilingual = (
+        f"{long_prefix}\n"
+        "本节总结了主要结论。 参考文献（References） [1] Lee A. Test[J]. 2025.\n"
+    )
+    rep_bilingual = preprocess_with_report(inline_bilingual, mode="paper")
+    assert "本节总结了主要结论。" in rep_bilingual.text
+    assert "Lee A." not in rep_bilingual.text
+
+    inline_bracket = (
+        f"{long_prefix}\n"
+        "[参考文献] [1] Wang B. Another test[J]. 2025.\n"
+    )
+    rep_bracket = preprocess_with_report(inline_bracket, mode="paper")
+    assert "Wang B." not in rep_bracket.text
+    assert long_prefix in rep_bracket.text
+
+    # Inline bilingual marker must NOT cut when total text before marker < 500 chars
+    short_bilingual = f"{base_body} 参考文献（References） [1] Keep Me."
+    assert len(base_body) < 500
+    rep_short = preprocess_with_report(short_bilingual, mode="paper")
+    assert "Keep Me." in rep_short.text
+
+    # Divider/page lines with centered dots
+    with_dots = f"{base_body}\n· ·\n· · 24\n后续正文。"
+    rep_dots = preprocess_with_report(with_dots, mode="paper")
+    assert "· ·" not in rep_dots.text
+    assert "后续正文。" in rep_dots.text
+
+
+def test_flattened_metadata_prefix_retains_body() -> None:
+    intro_prose = (
+        "1 引言 近年来，大语言模型在学术论文撰写与编辑中的使用比例持续上升。"
+        "为了评估自动检测方法的跨领域可靠性，本文构建了包含多学科论文的评测集，"
+        "并系统对比了多种零样本统计特征在中文长文本上的判别能力与抗干扰表现。"
+    )
+    flattened = (
+        "中图分类号：TP391 文献标志码：A 关键词：检测；零样本 "
+        + intro_prose
+    )
+    rep = preprocess_with_report(flattened, mode="paper")
+    assert "paper_boilerplate" in rep.applied
+    assert "中图分类号" not in rep.text
+    assert "关键词" not in rep.text
+    assert intro_prose in rep.text
+
+    # Metadata prefix with Chinese sentence stop followed by substantial prose without heading
+    no_heading_prose = (
+        "基金项目：国家自然科学基金（123456）。"
+        "本研究针对现有零样本检测方法在中文学术语料上假阳性偏高的问题，"
+        "提出了一种结合上下文对比与局部熵归一化的改进方案，并在多组独立实验中验证了有效性。"
+    )
+    rep_no_heading = preprocess_with_report(no_heading_prose, mode="paper")
+    assert "提出了一种结合上下文对比与局部熵归一化的改进方案" in rep_no_heading.text
+
+    # Pure multi-field metadata ending cleanly is still dropped
+    pure_meta = "作者简介：张三（1990—），男，博士。通讯作者：李四（1980—），教授，研究方向为自然语言处理与机器学习。\n" + intro_prose
+    rep_pure = preprocess_with_report(pure_meta, mode="paper")
+    assert "作者简介" not in rep_pure.text
+    assert "通讯作者" not in rep_pure.text
+    assert intro_prose in rep_pure.text

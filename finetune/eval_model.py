@@ -7,7 +7,7 @@ Supports:
 - Optional ONNX Runtime CPU parity verification against PyTorch eager inference
 
 Strictly offline by default (`local_files_only=True`); pass `--allow-download` when running
-in environments without cached Hugging Face tokenizers/weights (e.g., Colab).
+in environments without cached Hugging Face tokenizers/weights (e.g., fresh cloud GPU environments).
 """
 
 from __future__ import annotations
